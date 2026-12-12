@@ -751,19 +751,19 @@ def get_filtered_period(frame):
 
 
 HEADER_COLORS = ["#f87171", "#a855f7", "#38bdf8", "#ec4899", "#3b82f6", "#10b981"]
-pdm_fab_items = []  # รายการแจ้งเตือนจากแท็บที่ 4 สำหรับส่งไปแสดงในปุ่มลอยมุมขวาล่างทุกแท็บ
+pdm_fab_items = []  # รายการแจ้งเตือนจากแท็บซ่อมบำรุง สำหรับส่งไปแสดงในปุ่มลอยมุมขวาล่างทุกแท็บ
 
 # ==========================================
-# 4. สร้าง 4 แท็บหลัก (ขนาดเท่าเดิม)
+# 4. สร้าง 4 แท็บหลัก
 # ==========================================
 tab1, tab2, tab3, tab4 = st.tabs([
     "🔴 สถานะเครื่องจักรขณะนี้ (Live Status)",
+    "🔧 ประสิทธิภาพและซ่อมบำรุง (Maintenance)",
     "📊 สรุปผลภาพรวม (Summary)",
-    "📂 อัปโหลดไฟล์ Excel (Custom Upload)",
-    "🔧 ประสิทธิภาพและซ่อมบำรุง (Maintenance)"
+    "📂 อัปโหลดไฟล์ Excel (Custom Upload)"
 ])
 
-# ---------------- แท็บที่ 1 ----------------
+# ---------------- แท็บที่ 1: สถานะเครื่องจักรขณะนี้ ----------------
 with tab1:
     if db_error:
         st.error(f"❌ เกิดข้อผิดพลาดในการเชื่อมต่อฐานข้อมูล Supabase: {db_error}")
@@ -862,228 +862,8 @@ with tab1:
         else:
             st.info("ไม่มีบันทึกเหตุการณ์ (Log) ในระบบ")
 
-# ---------------- แท็บที่ 2 ----------------
+# ---------------- แท็บที่ 2: ประสิทธิภาพและซ่อมบำรุง ----------------
 with tab2:
-    if df.empty:
-        st.warning("⏳ ไม่พบข้อมูลในระบบ...")
-    else:
-        filtered_df, mode_label = get_filtered_period(df)
-
-        if filtered_df.empty:
-            st.warning(f"⏳ ไม่พบข้อมูลในช่วง {mode_label}")
-        else:
-            total_production_mwh = 0.0
-            if 'watt_hour' in filtered_df.columns and pd.api.types.is_numeric_dtype(filtered_df['watt_hour']):
-                # ใช้ผลรวมของส่วนต่างที่เป็นบวก เพื่อไม่ให้ผิดเมื่อมิเตอร์รีเซ็ตเป็น 0
-                diffs = filtered_df.sort_values('created_at')['watt_hour'].diff().clip(lower=0)
-                total_kwh = diffs.sum() * WH_UNITS[wh_unit]
-                total_production_mwh = total_kwh / 1000
-            else:
-                total_kwh = 0.0
-            total_revenue = total_kwh * electric_rate
-
-            st.subheader(f"📌 สรุปผลการดำเนินงาน ({mode_label})")
-            col1, col2, col3 = st.columns(3)
-            col1.metric("⚡ พลังงานที่ผลิตได้ (MWh)", f"{total_production_mwh:,.3f}")
-            col2.metric("💰 รายได้โดยประมาณ (บาท)", f"{total_revenue:,.2f}")
-            col3.metric("⏱️ จำนวนข้อมูลทั้งหมด (รายการ)", f"{len(filtered_df):,}")
-
-            st.markdown("<br>", unsafe_allow_html=True)
-            st.subheader("📈 แนวโน้มกำลังการผลิต (Generator Output)")
-            if 'generator_output' in filtered_df.columns:
-                chart_data = filtered_df.set_index('created_at')['generator_output']
-                safe_line_or_area_chart(chart_data, color="#3b82f6", kind="area", y_fmt=",.0f")
-            else:
-                st.info("ไม่พบข้อมูล Generator Output สำหรับสร้างกราฟ")
-
-            st.markdown("<br>", unsafe_allow_html=True)
-            st.subheader("📊 ตารางสรุปค่าสถิติ (Statistics)")
-
-            numeric_cols = [c for c in filtered_df.select_dtypes(include=['number']).columns if c != 'id']
-            if numeric_cols:
-                summary_df = filtered_df[numeric_cols].agg(['mean', 'max', 'min']).T
-                summary_df.columns = ['ค่าเฉลี่ย (Mean)', 'ค่าสูงสุด (Max)', 'ค่าต่ำสุด (Min)']
-                units_list = [get_unit(str(c)) for c in summary_df.index]
-                summary_df.index = [str(c).upper().replace('_', ' ') for c in summary_df.index]
-
-                display_summary_df = summary_df.apply(lambda s: s.map(fmt_num))
-                display_summary_df.index = [f"{n} ({thai_name(n)})" if thai_name(n) else n for n in display_summary_df.index]
-                table_df = display_summary_df.reset_index()
-                table_df.columns = ['พารามิเตอร์ (Parameter)'] + list(display_summary_df.columns)
-                st.dataframe(table_df, use_container_width=True, hide_index=True)
-
-                export_df = summary_df.reset_index()
-                export_df.columns = ['พารามิเตอร์ (Parameter)', 'ค่าเฉลี่ย (Mean)', 'ค่าสูงสุด (Max)', 'ค่าต่ำสุด (Min)']
-                export_df.insert(1, 'หน่วย (Unit)', units_list)
-                export_df['พารามิเตอร์ (Parameter)'] = export_df['พารามิเตอร์ (Parameter)'].map(
-                    lambda n: f"{n}\n({THAI_PARAM_NAMES[n]})" if n in THAI_PARAM_NAMES else n
-                )
-
-                HEADER_ROW = 6  # แถว 1-4 เป็นหัวรายงาน, แถว 5 เว้นว่าง, แถว 6 เป็นหัวตาราง
-                t_min, t_max = filtered_df['created_at'].min(), filtered_df['created_at'].max()
-
-                output = io.BytesIO()
-                with pd.ExcelWriter(output, engine='openpyxl') as writer:
-                    export_df.to_excel(writer, index=False, startrow=HEADER_ROW - 1, sheet_name='Summary')
-                    worksheet = writer.sheets['Summary']
-
-                    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-                    side = Side(style='thin', color='000000')
-                    thin_border = Border(left=side, right=side, top=side, bottom=side)
-                    header_fill = PatternFill(start_color='BFDBFE', end_color='BFDBFE', fill_type='solid')
-                    zebra_fill = PatternFill(start_color='F1F5F9', end_color='F1F5F9', fill_type='solid')
-                    header_font = Font(name='Tahoma', size=11, bold=True, color='334155')
-                    cell_font = Font(name='Tahoma', size=11, color='1E293B')
-
-                    # ----- หัวรายงาน -----
-                    worksheet.cell(row=1, column=1, value="สรุปผลการดำเนินงาน ELECTRIC TURBINE").font = Font(name='Tahoma', size=14, bold=True, color='1E3A8A')
-                    worksheet.cell(row=2, column=1, value=f"ช่วงเวลาที่สรุป: {mode_label}").font = cell_font
-                    worksheet.cell(row=3, column=1, value=(
-                        f"ข้อมูลตั้งแต่ {to_thai_date_str(t_min)} {t_min.strftime('%H:%M')} น. "
-                        f"ถึง {to_thai_date_str(t_max)} {t_max.strftime('%H:%M')} น. ({len(filtered_df):,} รายการ)"
-                    )).font = cell_font
-                    worksheet.cell(row=4, column=1, value=(
-                        f"พลังงานที่ผลิตได้ {total_production_mwh:,.3f} MWh | "
-                        f"รายได้โดยประมาณ {total_revenue:,.2f} บาท (อัตรา {electric_rate:,.2f} บาท/หน่วย)"
-                    )).font = cell_font
-
-                    # ----- หัวตาราง -----
-                    n_cols = len(export_df.columns)
-                    for col_num in range(1, n_cols + 1):
-                        cell = worksheet.cell(row=HEADER_ROW, column=col_num)
-                        cell.font, cell.fill, cell.border = header_font, header_fill, thin_border
-                        cell.alignment = Alignment(horizontal='left' if col_num == 1 else ('center' if col_num == 2 else 'right'), vertical='center')
-
-                    # ----- ข้อมูล -----
-                    for row_num in range(HEADER_ROW + 1, HEADER_ROW + len(export_df) + 1):
-                        for col_num in range(1, n_cols + 1):
-                            cell = worksheet.cell(row=row_num, column=col_num)
-                            cell.font, cell.border = cell_font, thin_border
-                            if (row_num - HEADER_ROW) % 2 == 0:
-                                cell.fill = zebra_fill
-                            cell.alignment = Alignment(horizontal='left' if col_num == 1 else ('center' if col_num == 2 else 'right'), vertical='center', wrap_text=(col_num == 1))
-                            if col_num == 1 and '\n' in str(cell.value):
-                                worksheet.row_dimensions[row_num].height = 32
-                            if col_num > 2 and is_num(cell.value):
-                                cell.number_format = '#,##0' if float(cell.value).is_integer() else '#,##0.00'
-
-                    for column in worksheet.columns:
-                        max_len_col = max(max(len(line) for line in str(c.value or '').split('\n')) for c in column if c.row >= HEADER_ROW)
-                        worksheet.column_dimensions[column[0].column_letter].width = max(max_len_col + 6, 16)
-
-                    worksheet.freeze_panes = f"A{HEADER_ROW + 1}"
-
-                st.download_button(
-                    label="📥 ดาวน์โหลดตารางสรุปผล Excel (.xlsx)",
-                    data=output.getvalue(),
-                    file_name=f"turbine_summary_{summary_mode.split()[0].lower()}.xlsx",
-                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True
-                )
-
-# ---------------- แท็บที่ 3 ----------------
-def load_uploaded_table(name, data):
-    """อ่านไฟล์ Excel/CSV แล้วหาแถวหัวตารางเอง (รองรับไฟล์ที่มีหัวรายงานอยู่ด้านบน)"""
-    import csv
-    if name.lower().endswith('.csv'):
-        text = None
-        for enc in ('utf-8-sig', 'cp874', 'utf-8'):
-            try:
-                text = data.decode(enc)
-                break
-            except UnicodeDecodeError:
-                continue
-        if text is None:
-            text = data.decode('utf-8', errors='replace')
-        rows = list(csv.reader(io.StringIO(text)))
-        width = max((len(r) for r in rows), default=0)
-        raw = pd.DataFrame([r + [None] * (width - len(r)) for r in rows])
-        raw = raw.replace(r'^\s*$', np.nan, regex=True)
-    else:
-        raw = pd.read_excel(io.BytesIO(data), header=None)
-
-    raw = raw.dropna(how='all').dropna(axis=1, how='all').reset_index(drop=True)
-    if raw.empty:
-        return pd.DataFrame()
-
-    counts = raw.notna().sum(axis=1)
-    need = max(1, int(np.ceil(0.6 * counts.head(40).max())))
-    hdr = next(i for i in range(len(raw)) if counts.iloc[i] >= need)
-
-    names, seen = [], {}
-    for j, v in enumerate(raw.iloc[hdr].tolist()):
-        n = '' if pd.isna(v) else ' '.join(str(v).split())
-        if not n:
-            n = f"คอลัมน์ {j + 1}"
-        if n in seen:
-            seen[n] += 1
-            n = f"{n} ({seen[n]})"
-        else:
-            seen[n] = 1
-        names.append(n)
-
-    table = raw.iloc[hdr + 1:].copy()
-    table.columns = names
-    table = table.dropna(how='all').reset_index(drop=True)
-
-    for col in table.columns:
-        col_data = to_numeric_smart(table[col])
-        if pd.api.types.is_numeric_dtype(col_data):
-            nn = col_data.dropna()
-            if len(nn) and (nn % 1 == 0).all():
-                col_data = col_data.astype('Int64')
-        else:
-            col_data = col_data.map(lambda v: '' if pd.isna(v) else str(v))
-        table[col] = col_data
-    return table
-
-
-@st.cache_resource
-def get_upload_store():
-    """ที่เก็บไฟล์ที่อัปโหลดบนเซิร์ฟเวอร์ (ใช้ร่วมกันทุกคนที่เปิดเว็บ และหายเมื่อแอปรีสตาร์ท)"""
-    return {}
-
-
-with tab3:
-    st.subheader("📂 อัปโหลดไฟล์ Excel ของคุณเพื่อแสดงตารางข้อมูล")
-    st.markdown("อัปโหลดไฟล์ Excel (`.xlsx`) หรือ (`.csv`) ด้านล่างนี้ ")
-
-    upload_store = get_upload_store()
-    if "uploader_key" not in st.session_state:
-        st.session_state["uploader_key"] = 0
-
-    uploaded_file = st.file_uploader(
-        "ลากไฟล์มาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์", type=["xlsx", "csv"],
-        key=f"custom_excel_uploader_{st.session_state['uploader_key']}"
-    )
-    if uploaded_file is not None:
-        _data = uploaded_file.getvalue()
-        if upload_store.get("name") != uploaded_file.name or upload_store.get("data") != _data:
-            upload_store["name"], upload_store["data"] = uploaded_file.name, _data
-
-    if upload_store.get("data") is not None:
-        c_info, c_btn = st.columns([4, 1])
-        c_info.caption(f"📄 ไฟล์ที่แสดงอยู่: {upload_store['name']} ")
-        if c_btn.button("🗑️ ล้างไฟล์ที่แสดงอยู่", use_container_width=True):
-            upload_store.clear()
-            st.session_state["uploader_key"] += 1
-            st.rerun()
-
-        try:
-            with st.spinner("กำลังอ่านไฟล์..."):
-                up_df = load_uploaded_table(upload_store["name"], upload_store["data"])
-            if up_df.empty:
-                st.warning("อ่านไฟล์ได้ แต่ไม่พบข้อมูล")
-            else:
-                st.success(f"อ่านไฟล์สำเร็จ: {len(up_df):,} แถว {len(up_df.columns):,} คอลัมน์")
-                st.dataframe(up_df, use_container_width=True, hide_index=True)
-        except Exception as e:
-            st.error(f"เกิดข้อผิดพลาดในการอ่านไฟล์: {e}")
-    else:
-        st.info("💡 ยังไม่ได้อัปโหลดไฟล์ กรุณาอัปโหลดไฟล์ Excel ในช่องด้านบน")
-
-# ---------------- แท็บที่ 4: ประสิทธิภาพและซ่อมบำรุง ----------------
-with tab4:
     if df.empty:
         st.warning("⏳ ยังไม่มีข้อมูลในระบบ")
     else:
@@ -1275,7 +1055,7 @@ with tab4:
         cost_saving_baht = period_kwh * electric_rate
 
         # =====================================================================
-        # ส่วนแสดงผลแท็บที่ 4 + ส่งแจ้งเตือนไปปุ่มลอยมุมขวาล่าง
+        # ส่วนแสดงผลแท็บซ่อมบำรุง + ส่งแจ้งเตือนไปปุ่มลอยมุมขวาล่าง
         # =====================================================================
         st.subheader(f"🔧 สรุปสภาพเครื่องและแผนซ่อมบำรุง ({eng_mode_label})")
 
@@ -1463,6 +1243,226 @@ with tab4:
             st.latex(r"\text{CF (\%)} = \frac{E_{\text{gen}}\ (\text{kWh})}{P_{\text{rated}}\ (\text{kW}) \times T\ (\text{hr})} \times 100, \qquad \text{LF (\%)} = \frac{P_{\text{avg}}}{P_{\text{peak}}} \times 100")
             st.markdown("**4. MTBF และเวลาที่แบริ่งจะร้อนถึงเกณฑ์เตือน**")
             st.latex(r"\text{MTBF} = \frac{t_{\text{running}}}{N_{\text{trips}}}, \qquad t_{\text{alarm}} = \frac{T_{\text{alarm}} - T_{\text{current}}}{dT/dt}")
+
+# ---------------- แท็บที่ 3: สรุปผลภาพรวม ----------------
+with tab3:
+    if df.empty:
+        st.warning("⏳ ไม่พบข้อมูลในระบบ...")
+    else:
+        filtered_df, mode_label = get_filtered_period(df)
+
+        if filtered_df.empty:
+            st.warning(f"⏳ ไม่พบข้อมูลในช่วง {mode_label}")
+        else:
+            total_production_mwh = 0.0
+            if 'watt_hour' in filtered_df.columns and pd.api.types.is_numeric_dtype(filtered_df['watt_hour']):
+                # ใช้ผลรวมของส่วนต่างที่เป็นบวก เพื่อไม่ให้ผิดเมื่อมิเตอร์รีเซ็ตเป็น 0
+                diffs = filtered_df.sort_values('created_at')['watt_hour'].diff().clip(lower=0)
+                total_kwh = diffs.sum() * WH_UNITS[wh_unit]
+                total_production_mwh = total_kwh / 1000
+            else:
+                total_kwh = 0.0
+            total_revenue = total_kwh * electric_rate
+
+            st.subheader(f"📌 สรุปผลการดำเนินงาน ({mode_label})")
+            col1, col2, col3 = st.columns(3)
+            col1.metric("⚡ พลังงานที่ผลิตได้ (MWh)", f"{total_production_mwh:,.3f}")
+            col2.metric("💰 รายได้โดยประมาณ (บาท)", f"{total_revenue:,.2f}")
+            col3.metric("⏱️ จำนวนข้อมูลทั้งหมด (รายการ)", f"{len(filtered_df):,}")
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            st.subheader("📈 แนวโน้มกำลังการผลิต (Generator Output)")
+            if 'generator_output' in filtered_df.columns:
+                chart_data = filtered_df.set_index('created_at')['generator_output']
+                safe_line_or_area_chart(chart_data, color="#3b82f6", kind="area", y_fmt=",.0f")
+            else:
+                st.info("ไม่พบข้อมูล Generator Output สำหรับสร้างกราฟ")
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            st.subheader("📊 ตารางสรุปค่าสถิติ (Statistics)")
+
+            numeric_cols = [c for c in filtered_df.select_dtypes(include=['number']).columns if c != 'id']
+            if numeric_cols:
+                summary_df = filtered_df[numeric_cols].agg(['mean', 'max', 'min']).T
+                summary_df.columns = ['ค่าเฉลี่ย (Mean)', 'ค่าสูงสุด (Max)', 'ค่าต่ำสุด (Min)']
+                units_list = [get_unit(str(c)) for c in summary_df.index]
+                summary_df.index = [str(c).upper().replace('_', ' ') for c in summary_df.index]
+
+                display_summary_df = summary_df.apply(lambda s: s.map(fmt_num))
+                display_summary_df.index = [f"{n} ({thai_name(n)})" if thai_name(n) else n for n in display_summary_df.index]
+                table_df = display_summary_df.reset_index()
+                table_df.columns = ['พารามิเตอร์ (Parameter)'] + list(display_summary_df.columns)
+                st.dataframe(table_df, use_container_width=True, hide_index=True)
+
+                export_df = summary_df.reset_index()
+                export_df.columns = ['พารามิเตอร์ (Parameter)', 'ค่าเฉลี่ย (Mean)', 'ค่าสูงสุด (Max)', 'ค่าต่ำสุด (Min)']
+                export_df.insert(1, 'หน่วย (Unit)', units_list)
+                export_df['พารามิเตอร์ (Parameter)'] = export_df['พารามิเตอร์ (Parameter)'].map(
+                    lambda n: f"{n}\n({THAI_PARAM_NAMES[n]})" if n in THAI_PARAM_NAMES else n
+                )
+
+                HEADER_ROW = 6  # แถว 1-4 เป็นหัวรายงาน, แถว 5 เว้นว่าง, แถว 6 เป็นหัวตาราง
+                t_min, t_max = filtered_df['created_at'].min(), filtered_df['created_at'].max()
+
+                output = io.BytesIO()
+                with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                    export_df.to_excel(writer, index=False, startrow=HEADER_ROW - 1, sheet_name='Summary')
+                    worksheet = writer.sheets['Summary']
+
+                    from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+                    side = Side(style='thin', color='000000')
+                    thin_border = Border(left=side, right=side, top=side, bottom=side)
+                    header_fill = PatternFill(start_color='BFDBFE', end_color='BFDBFE', fill_type='solid')
+                    zebra_fill = PatternFill(start_color='F1F5F9', end_color='F1F5F9', fill_type='solid')
+                    header_font = Font(name='Tahoma', size=11, bold=True, color='334155')
+                    cell_font = Font(name='Tahoma', size=11, color='1E293B')
+
+                    # ----- หัวรายงาน -----
+                    worksheet.cell(row=1, column=1, value="สรุปผลการดำเนินงาน ELECTRIC TURBINE").font = Font(name='Tahoma', size=14, bold=True, color='1E3A8A')
+                    worksheet.cell(row=2, column=1, value=f"ช่วงเวลาที่สรุป: {mode_label}").font = cell_font
+                    worksheet.cell(row=3, column=1, value=(
+                        f"ข้อมูลตั้งแต่ {to_thai_date_str(t_min)} {t_min.strftime('%H:%M')} น. "
+                        f"ถึง {to_thai_date_str(t_max)} {t_max.strftime('%H:%M')} น. ({len(filtered_df):,} รายการ)"
+                    )).font = cell_font
+                    worksheet.cell(row=4, column=1, value=(
+                        f"พลังงานที่ผลิตได้ {total_production_mwh:,.3f} MWh | "
+                        f"รายได้โดยประมาณ {total_revenue:,.2f} บาท (อัตรา {electric_rate:,.2f} บาท/หน่วย)"
+                    )).font = cell_font
+
+                    # ----- หัวตาราง -----
+                    n_cols = len(export_df.columns)
+                    for col_num in range(1, n_cols + 1):
+                        cell = worksheet.cell(row=HEADER_ROW, column=col_num)
+                        cell.font, cell.fill, cell.border = header_font, header_fill, thin_border
+                        cell.alignment = Alignment(horizontal='left' if col_num == 1 else ('center' if col_num == 2 else 'right'), vertical='center')
+
+                    # ----- ข้อมูล -----
+                    for row_num in range(HEADER_ROW + 1, HEADER_ROW + len(export_df) + 1):
+                        for col_num in range(1, n_cols + 1):
+                            cell = worksheet.cell(row=row_num, column=col_num)
+                            cell.font, cell.border = cell_font, thin_border
+                            if (row_num - HEADER_ROW) % 2 == 0:
+                                cell.fill = zebra_fill
+                            cell.alignment = Alignment(horizontal='left' if col_num == 1 else ('center' if col_num == 2 else 'right'), vertical='center', wrap_text=(col_num == 1))
+                            if col_num == 1 and '\n' in str(cell.value):
+                                worksheet.row_dimensions[row_num].height = 32
+                            if col_num > 2 and is_num(cell.value):
+                                cell.number_format = '#,##0' if float(cell.value).is_integer() else '#,##0.00'
+
+                    for column in worksheet.columns:
+                        max_len_col = max(max(len(line) for line in str(c.value or '').split('\n')) for c in column if c.row >= HEADER_ROW)
+                        worksheet.column_dimensions[column[0].column_letter].width = max(max_len_col + 6, 16)
+
+                    worksheet.freeze_panes = f"A{HEADER_ROW + 1}"
+
+                st.download_button(
+                    label="📥 ดาวน์โหลดตารางสรุปผล Excel (.xlsx)",
+                    data=output.getvalue(),
+                    file_name=f"turbine_summary_{summary_mode.split()[0].lower()}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    use_container_width=True
+                )
+
+# ---------------- แท็บที่ 4: อัปโหลดไฟล์ Excel ----------------
+def load_uploaded_table(name, data):
+    """อ่านไฟล์ Excel/CSV แล้วหาแถวหัวตารางเอง (รองรับไฟล์ที่มีหัวรายงานอยู่ด้านบน)"""
+    import csv
+    if name.lower().endswith('.csv'):
+        text = None
+        for enc in ('utf-8-sig', 'cp874', 'utf-8'):
+            try:
+                text = data.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        if text is None:
+            text = data.decode('utf-8', errors='replace')
+        rows = list(csv.reader(io.StringIO(text)))
+        width = max((len(r) for r in rows), default=0)
+        raw = pd.DataFrame([r + [None] * (width - len(r)) for r in rows])
+        raw = raw.replace(r'^\s*$', np.nan, regex=True)
+    else:
+        raw = pd.read_excel(io.BytesIO(data), header=None)
+
+    raw = raw.dropna(how='all').dropna(axis=1, how='all').reset_index(drop=True)
+    if raw.empty:
+        return pd.DataFrame()
+
+    counts = raw.notna().sum(axis=1)
+    need = max(1, int(np.ceil(0.6 * counts.head(40).max())))
+    hdr = next(i for i in range(len(raw)) if counts.iloc[i] >= need)
+
+    names, seen = [], {}
+    for j, v in enumerate(raw.iloc[hdr].tolist()):
+        n = '' if pd.isna(v) else ' '.join(str(v).split())
+        if not n:
+            n = f"คอลัมน์ {j + 1}"
+        if n in seen:
+            seen[n] += 1
+            n = f"{n} ({seen[n]})"
+        else:
+            seen[n] = 1
+        names.append(n)
+
+    table = raw.iloc[hdr + 1:].copy()
+    table.columns = names
+    table = table.dropna(how='all').reset_index(drop=True)
+
+    for col in table.columns:
+        col_data = to_numeric_smart(table[col])
+        if pd.api.types.is_numeric_dtype(col_data):
+            nn = col_data.dropna()
+            if len(nn) and (nn % 1 == 0).all():
+                col_data = col_data.astype('Int64')
+        else:
+            col_data = col_data.map(lambda v: '' if pd.isna(v) else str(v))
+        table[col] = col_data
+    return table
+
+
+@st.cache_resource
+def get_upload_store():
+    """ที่เก็บไฟล์ที่อัปโหลดบนเซิร์ฟเวอร์ (ใช้ร่วมกันทุกคนที่เปิดเว็บ และหายเมื่อแอปรีสตาร์ท)"""
+    return {}
+
+
+with tab4:
+    st.subheader("📂 อัปโหลดไฟล์ Excel ของคุณเพื่อแสดงตารางข้อมูล")
+    st.markdown("อัปโหลดไฟล์ Excel (`.xlsx`) หรือ (`.csv`) ด้านล่างนี้ ")
+
+    upload_store = get_upload_store()
+    if "uploader_key" not in st.session_state:
+        st.session_state["uploader_key"] = 0
+
+    uploaded_file = st.file_uploader(
+        "ลากไฟล์มาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์", type=["xlsx", "csv"],
+        key=f"custom_excel_uploader_{st.session_state['uploader_key']}"
+    )
+    if uploaded_file is not None:
+        _data = uploaded_file.getvalue()
+        if upload_store.get("name") != uploaded_file.name or upload_store.get("data") != _data:
+            upload_store["name"], upload_store["data"] = uploaded_file.name, _data
+
+    if upload_store.get("data") is not None:
+        c_info, c_btn = st.columns([4, 1])
+        c_info.caption(f"📄 ไฟล์ที่แสดงอยู่: {upload_store['name']} ")
+        if c_btn.button("🗑️ ล้างไฟล์ที่แสดงอยู่", use_container_width=True):
+            upload_store.clear()
+            st.session_state["uploader_key"] += 1
+            st.rerun()
+
+        try:
+            with st.spinner("กำลังอ่านไฟล์..."):
+                up_df = load_uploaded_table(upload_store["name"], upload_store["data"])
+            if up_df.empty:
+                st.warning("อ่านไฟล์ได้ แต่ไม่พบข้อมูล")
+            else:
+                st.success(f"อ่านไฟล์สำเร็จ: {len(up_df):,} แถว {len(up_df.columns):,} คอลัมน์")
+                st.dataframe(up_df, use_container_width=True, hide_index=True)
+        except Exception as e:
+            st.error(f"เกิดข้อผิดพลาดในการอ่านไฟล์: {e}")
+    else:
+        st.info("💡 ยังไม่ได้อัปโหลดไฟล์ กรุณาอัปโหลดไฟล์ Excel ในช่องด้านบน")
 
 # ==========================================
 # กล่องแจ้งเตือนลอย (แสดงทุกแท็บ มุมขวาล่าง รวมแจ้งเตือนซ่อมบำรุงด้วย)
