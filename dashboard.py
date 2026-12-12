@@ -114,7 +114,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("⚙️ ELECTRIC TURBINE")
-st.markdown("ระบบมอนิเตอร์ วิเคราะห์สมรรถนะทางวิศวกรรมไฟฟ้า และการบำรุงรักษาเชิงพยากรณ์")
+st.markdown("ระบบมอนิเตอร์ สรุปผล และวางแผนซ่อมบำรุงกังหันไอน้ำ")
 st.markdown("---")
 
 # ==========================================
@@ -246,7 +246,7 @@ if not df.empty and 'created_at' in df.columns:
             f"เวลา {_latest_ts.strftime('%H:%M:%S')} น. (ผ่านมาแล้ว {fmt_age(_age_min)}) "
         )
 
-# เตรียมค่าเริ่มต้นอัตโนมัติสำหรับแถบตั้งค่าวิศวกรรม (อิงจากข้อมูลจริงในฐานข้อมูล)
+# เตรียมค่าเริ่มต้นอัตโนมัติสำหรับแถบตั้งค่าซ่อมบำรุง (อิงจากข้อมูลจริงในฐานข้อมูล)
 _col_run = find_col(df, "running") if not df.empty else None
 _col_oil_p = find_col(df, "lub", "press") if not df.empty else None
 _col_flow = find_col(df, "inlet", "flow") if not df.empty else None
@@ -322,40 +322,40 @@ with st.sidebar:
         selected_target = st.selectbox("เลือกปี", years, format_func=to_thai_year_str) if years else None
 
     st.markdown("---")
-    with st.expander("🛠️ ตั้งค่าวิเคราะห์วิศวกรรม (Filter & ซ่อมบำรุง)", expanded=False):
-        rated_kw = st.number_input("พิกัดกำลังผลิตสูงสุด (Rated kW)", min_value=100.0, value=18000.0, step=500.0)
+    with st.expander("🛠️ ตั้งค่าซ่อมบำรุงและสเปกเครื่อง", expanded=False):
+        rated_kw = st.number_input("กำลังผลิตสูงสุดของเครื่อง (kW)", min_value=100.0, value=18000.0, step=500.0)
         run_time_unit = st.selectbox("หน่วยของ RUNNING TIME", ["นาที (min)", "ชั่วโมง (hr)"], index=0)
         _curr_run_hr_est = (_auto_run_min / 60.0) if run_time_unit.startswith("นาที") else _auto_run_min
 
-        st.markdown("**🛢️ เกณฑ์ไส้กรองน้ำมันหล่อลื่น (Filter)**")
-        filter_life_spec_hr = st.number_input("รอบเปลี่ยน Filter มาตรฐาน (ชั่วโมง)", min_value=200.0, value=2000.0, step=200.0)
+        st.markdown("**🛢️ ไส้กรองน้ำมันหล่อลื่น (Filter)**")
+        filter_life_spec_hr = st.number_input("อายุไส้กรองตามคู่มือ (ชม.)", min_value=200.0, value=2000.0, step=200.0)
         default_last_filter_hr = max(0.0, round(_curr_run_hr_est - min(_curr_run_hr_est, filter_life_spec_hr * 0.6), 1))
         last_filter_change_hr = st.number_input(
-            "ชั่วโมงเดินเครื่องตอนเปลี่ยน Filter ล่าสุด (ชม.)",
+            "เลขชั่วโมงตอนเปลี่ยนไส้กรองล่าสุด (ชม.)",
             min_value=0.0,
             value=float(default_last_filter_hr),
             step=100.0,
-            help="ปรับค่านี้ได้เมื่อมีการเปลี่ยนไส้กรองจริง หรือเพื่อจำลองทดสอบการแจ้งเตือน"
+            help="กรอกตามประวัติเปลี่ยนจริง หรือลองลดเลขนี้เพื่อเทสต์การแจ้งเตือน"
         )
         baseline_oil_press = st.number_input(
-            "ความดันน้ำมันหล่อลื่นปกติหลังเปลี่ยน Filter (barG)",
+            "แรงดันน้ำมันปกติหลังเปลี่ยนไส้กรอง (barG)",
             min_value=0.80,
             value=float(_auto_oil_base),
             step=0.05,
             format="%.2f",
-            help="ค่าคำนวณอัตโนมัติจากช่วงเดินเครื่องปกติ (เกณฑ์ Alarm ต่ำ = 0.70 barG, Trip = 0.50 barG)"
+            help="ดึงค่าปกติจากข้อมูลช่วงเครื่องเดินมาให้แล้ว (เตือนที่ 0.70 / ทริปที่ 0.50 barG)"
         )
 
-        st.markdown("**🔧 เกณฑ์ประสิทธิภาพและแบริ่ง (Overhaul)**")
+        st.markdown("**🔧 ประสิทธิภาพและแบริ่ง**")
         baseline_ssc = st.number_input(
-            "ค่าอัตราใช้ไอน้ำต่อกำลังไฟฟ้ามาตรฐาน (Baseline SSC)",
+            "ค่าปกติอัตราใช้ไอน้ำ (Baseline SSC)",
             min_value=0.0001,
             value=float(_auto_ssc_base),
             step=0.05,
             format="%.4f",
-            help="คำนวณอัตโนมัติจากช่วงเดินเครื่องที่มีประสิทธิภาพดีที่สุดในฐานข้อมูล (หน่วย: หน่วย Flow ต่อ kW)"
+            help="ดึงจากช่วงที่เครื่องเดินประหยัดไอน้ำสุดในฐานข้อมูล (Flow / kW)"
         )
-        bearing_alarm_temp = st.number_input("เกณฑ์ Alarm อุณหภูมิแบริ่ง (°C)", min_value=50.0, value=75.0, step=1.0)
+        bearing_alarm_temp = st.number_input("เกณฑ์เตือนความร้อนแบริ่ง (°C)", min_value=50.0, value=75.0, step=1.0)
 
     if has_df:
         st.caption(f"โหลดข้อมูล {len(df):,} แถว (สูงสุด {MAX_ROWS:,} แถวล่าสุด)")
@@ -457,7 +457,6 @@ def get_unit(col_name):
 
 
 # คำแปลภาษาไทย (ศัพท์วิศวกรรม) ของชื่อพารามิเตอร์ ใช้แสดงในไฟล์ Excel
-# ถ้ามีคอลัมน์ใหม่ที่ไม่อยู่ในรายการนี้ จะแสดงเป็นภาษาอังกฤษอย่างเดียว เพิ่มคำแปลได้ที่นี่
 THAI_PARAM_NAMES = {
     "GENERATOR OUTPUT": "กำลังไฟฟ้าของเครื่องกำเนิดไฟฟ้า",
     "OPERATING RATE": "อัตราการเดินเครื่อง",
@@ -532,7 +531,7 @@ def get_breach(val, limits):
 
 
 def build_alert_panel(row, pdm_items=None):
-    """สร้างกล่องแจ้งเตือนลอยมุมขวาล่าง รวมทั้งเซนเซอร์ (ALARM/TRIP) และแจ้งเตือนซ่อมบำรุง (PdM)"""
+    """สร้างกล่องแจ้งเตือนลอยมุมขวาล่าง รวมทั้งเซนเซอร์ (ALARM/TRIP) และแจ้งเตือนซ่อมบำรุง"""
     exclude = {'id', 'created_at', 'date_only', 'year_month', 'year_only'}
     trips, alarms, nosig = [], [], []
     speed_val = None
@@ -584,7 +583,7 @@ def build_alert_panel(row, pdm_items=None):
         chips.append(f"ซ่อมบำรุง {n_pdm}")
     if nosig:
         chips.append(f"ไม่มีสัญญาณ {len(nosig)}")
-    summary = " | ".join(chips) if chips else "ทุกค่าอยู่ในเกณฑ์ปกติ"
+    summary = " | ".join(chips) if chips else "ทุกค่าปกติ"
 
     def row_html(tag, tag_color, title, line2, line3=""):
         th = thai_name(title)
@@ -614,12 +613,12 @@ def build_alert_panel(row, pdm_items=None):
     if pdm_crit or pdm_warn:
         body += (
             '<div style="margin-top:6px;padding:4px 0 2px 0;font-size:11px;font-weight:700;'
-            'color:#1e3a8a;border-top:1px dashed #cbd5e1;">⚡ วิเคราะห์วิศวกรรม & ซ่อมบำรุง (PdM)</div>'
+            'color:#1e3a8a;border-top:1px dashed #cbd5e1;">🔧 แจ้งเตือนซ่อมบำรุง</div>'
         )
         for item in pdm_crit + pdm_warn:
             t_color = C_TRIP if item.get("severity") == "critical" else C_ALARM
             body += row_html(
-                item.get("tag", "PdM"),
+                item.get("tag", "ซ่อมบำรุง"),
                 t_color,
                 item.get("title", ""),
                 html.escape(item.get("line2", "")),
@@ -630,7 +629,7 @@ def build_alert_panel(row, pdm_items=None):
         body += row_html("NO SIGNAL", "#64748b", title, html.escape(f"อ่านค่าไม่ได้ ({NO_SIGNAL_VALUE:,})"))
 
     if not body:
-        body = '<div style="padding:8px 0;font-size:12px;color:#475569;">ไม่พบค่าที่เกินเกณฑ์ ALARM / TRIP หรือแจ้งเตือนซ่อมบำรุง</div>'
+        body = '<div style="padding:8px 0;font-size:12px;color:#475569;">ไม่พบค่าผิดปกติหรือรายการต้องซ่อมบำรุง</div>'
 
     note = ""
     if has_low and speed_val is not None and speed_val < STOPPED_SPEED_RPM:
@@ -755,13 +754,13 @@ HEADER_COLORS = ["#f87171", "#a855f7", "#38bdf8", "#ec4899", "#3b82f6", "#10b981
 pdm_fab_items = []  # รายการแจ้งเตือนจากแท็บที่ 4 สำหรับส่งไปแสดงในปุ่มลอยมุมขวาล่างทุกแท็บ
 
 # ==========================================
-# 4. สร้าง 4 แท็บหลัก (ชื่อและขนาดเท่าเดิม)
+# 4. สร้าง 4 แท็บหลัก (ขนาดเท่าเดิม)
 # ==========================================
 tab1, tab2, tab3, tab4 = st.tabs([
     "🔴 สถานะเครื่องจักรขณะนี้ (Live Status)",
     "📊 สรุปผลภาพรวม (Summary)",
     "📂 อัปโหลดไฟล์ Excel (Custom Upload)",
-    "⚡ วิเคราะห์วิศวกรรม & ซ่อมบำรุง (Engineering PdM)"
+    "🔧 ประสิทธิภาพและซ่อมบำรุง (Maintenance)"
 ])
 
 # ---------------- แท็บที่ 1 ----------------
@@ -1083,10 +1082,10 @@ with tab3:
     else:
         st.info("💡 ยังไม่ได้อัปโหลดไฟล์ กรุณาอัปโหลดไฟล์ Excel ในช่องด้านบน")
 
-# ---------------- แท็บที่ 4: วิเคราะห์วิศวกรรมไฟฟ้า & บำรุงรักษาเชิงพยากรณ์ ----------------
+# ---------------- แท็บที่ 4: ประสิทธิภาพและซ่อมบำรุง ----------------
 with tab4:
     if df.empty:
-        st.warning("⏳ ยังไม่มีข้อมูลในระบบสำหรับวิเคราะห์เชิงวิศวกรรม")
+        st.warning("⏳ ยังไม่มีข้อมูลในระบบ")
     else:
         # กรองค่าสัญญาณขาด (-10000) ออกก่อนคำนวณทุกตัวแปร
         eng_all = df.copy()
@@ -1134,29 +1133,28 @@ with tab4:
         is_running = (curr_speed >= STOPPED_SPEED_RPM) or (curr_kw >= 200.0)
 
         # ---------------------------------------------------------------------
-        # 1) คำนวณอายุและการเปลี่ยนไส้กรองน้ำมันหล่อลื่น (Lube Oil Filter)
+        # 1) คำนวณอายุไส้กรองน้ำมันหล่อลื่น (Lube Oil Filter)
         # ---------------------------------------------------------------------
-        OIL_ALARM_LOW = 0.70  # barG (ตามสเปก get_limits)
-        OIL_TRIP_LOW = 0.50   # barG (ตามสเปก get_limits)
-        OIL_TEMP_ALARM = 50.0  # °C (ตามสเปก get_limits)
+        OIL_ALARM_LOW = 0.70  # barG
+        OIL_TRIP_LOW = 0.50   # barG
+        OIL_TEMP_ALARM = 50.0  # °C
 
         filter_used_hr = max(0.0, curr_run_hr - last_filter_change_hr)
         filter_remain_hr = max(0.0, filter_life_spec_hr - filter_used_hr)
         time_life_pct = max(0.0, min(100.0, (filter_remain_hr / filter_life_spec_hr) * 100.0))
 
-        # คิดแรงดันตกเฉพาะช่วงที่เครื่องเดินอยู่ (ถ้าเครื่องหยุด ความดันน้ำมันจะเป็น 0 ตามปกติ)
+        # คิดแรงดันตกเฉพาะช่วงที่เครื่องเดินอยู่
         if is_running and pd.notna(curr_oil_p) and baseline_oil_press > OIL_ALARM_LOW:
             usable_span = baseline_oil_press - OIL_ALARM_LOW
             press_drop_bar = max(0.0, baseline_oil_press - curr_oil_p)
             press_drop_pct = (press_drop_bar / baseline_oil_press) * 100.0
-            # แรงดันที่ baseline = สุขภาพ 100%, แรงดันตกถึงเกณฑ์ ALARM(L) 0.7 barG = สุขภาพ 0%
             condition_life_pct = max(0.0, min(100.0, ((curr_oil_p - OIL_ALARM_LOW) / usable_span) * 100.0))
         else:
             press_drop_bar = 0.0
             press_drop_pct = 0.0
             condition_life_pct = time_life_pct
 
-        # ถ้าอุณหภูมิน้ำมันหล่อลื่นขาออกสูงเกิน 47°C (ใกล้ Alarm 50°C) หักคะแนนสภาพน้ำมัน/ไส้กรองเพิ่ม
+        # ถ้าอุณหภูมิน้ำมันขาออกเกิน 47°C (ใกล้ 50°C) หักคะแนนอายุไส้กรองเพิ่ม
         oil_temp_penalty = 0.0
         if is_running and pd.notna(curr_oil_t) and curr_oil_t > 47.0:
             oil_temp_penalty = min(25.0, (curr_oil_t - 47.0) * 8.0)
@@ -1170,12 +1168,11 @@ with tab4:
                 est_days_filter = min(est_days_filter, 3.0)
 
         # ---------------------------------------------------------------------
-        # 2) คำนวณประสิทธิภาพการทำงานและจังหวะการซ่อมบำรุง (SSC & Overhaul)
+        # 2) คำนวณอัตราการใช้ไอน้ำและประสิทธิภาพกังหัน (SSC)
         # ---------------------------------------------------------------------
         if is_running and curr_kw > 200.0 and curr_flow > 0:
             curr_ssc = curr_flow / curr_kw
             ssc_degradation_pct = ((curr_ssc - baseline_ssc) / baseline_ssc) * 100.0
-            # หาก SSC สูงกว่ามาตรฐาน 20% ดัชนีประสิทธิภาพจะลดลงเหลือ 40%
             turbine_eff_index = max(0.0, min(100.0, 100.0 - max(0.0, ssc_degradation_pct * 3.0)))
         else:
             curr_ssc = np.nan
@@ -1183,7 +1180,7 @@ with tab4:
             turbine_eff_index = 100.0
 
         # ---------------------------------------------------------------------
-        # 3) วิเคราะห์ความร้อนแบริ่งทั้ง 5 จุด + Linear Regression พยากรณ์เวลาแตะ Alarm
+        # 3) เช็กความร้อนแบริ่งทั้ง 5 จุด + คำนวณอัตราเพิ่มอุณหภูมิ
         # ---------------------------------------------------------------------
         bearing_cols = [c for c in eng_all.columns if "bearing" in str(c).lower() and "temp" in str(c).lower()]
         bearing_rows = []
@@ -1219,17 +1216,17 @@ with tab4:
 
                 margin = bearing_alarm_temp - bval
                 if bval >= bearing_alarm_temp:
-                    b_status = "🔴 เกินเกณฑ์ ALARM"
+                    b_status = "🔴 เกินเกณฑ์"
                 elif margin <= 5.0 or (hrs_to_alarm is not None and hrs_to_alarm <= 24.0):
-                    b_status = "🟡 เฝ้าระวังสูงขึ้น"
+                    b_status = "🟡 ร้อนขึ้น"
                 else:
                     b_status = "🟢 ปกติ"
 
                 bearing_rows.append({
-                    "ตำแหน่งแบริ่ง": bname_th,
-                    "อุณหภูมิปัจจุบัน (°C)": round(bval, 2),
-                    "เกณฑ์ Alarm (°C)": bearing_alarm_temp,
-                    "ระยะปลอดภัย (°C)": round(margin, 2),
+                    "จุดวัดแบริ่ง": bname_th,
+                    "อุณหภูมิ (°C)": round(bval, 2),
+                    "เกณฑ์เตือน (°C)": bearing_alarm_temp,
+                    "ห่างเกณฑ์ (°C)": round(margin, 2),
                     "แนวโน้ม (°C/ชม.)": round(slope_hr, 3),
                     "สถานะ": b_status,
                 })
@@ -1239,11 +1236,11 @@ with tab4:
         else:
             bearing_health = 100.0
 
-        # คะแนนสุขภาพเครื่องกำเนิดไฟฟ้ารวม (Machine Health Index 0 - 100%)
+        # สภาพเครื่องโดยรวม (0 - 100%)
         machine_health = (effective_filter_life * 0.30) + (turbine_eff_index * 0.40) + (bearing_health * 0.30)
 
         # ---------------------------------------------------------------------
-        # 4) ดัชนีสมรรถนะไฟฟ้ากำลัง (Power Engineering Indices) ในช่วงเวลาที่เลือก
+        # 4) ดัชนีการผลิตไฟฟ้าในช่วงเวลาที่เลือก
         # ---------------------------------------------------------------------
         period_kwh = 0.0
         if col_wh and col_wh in eng_period.columns and pd.api.types.is_numeric_dtype(eng_period[col_wh]):
@@ -1257,7 +1254,6 @@ with tab4:
         avg_kw = float(eng_period[col_gen].dropna().mean()) if col_gen and not eng_period[col_gen].dropna().empty else 0.0
         peak_kw = float(eng_period[col_gen].dropna().max()) if col_gen and not eng_period[col_gen].dropna().empty else 0.0
 
-        # Capacity Factor: ใช้พลังงานจริงจากมิเตอร์เทียบกับพิกัด 18,000 kW หากมีค่ามิเตอร์ มิฉะนั้นใช้ค่าเฉลี่ย kW / Rated kW
         if period_kwh > 0 and period_hours > 0 and rated_kw > 0:
             capacity_factor = min(100.0, (period_kwh / (rated_kw * period_hours)) * 100.0)
         elif rated_kw > 0:
@@ -1267,7 +1263,6 @@ with tab4:
 
         load_factor = min(100.0, (avg_kw / peak_kw) * 100.0) if peak_kw > 0 else 0.0
 
-        # Availability Factor (% ของช่วงเวลาที่เครื่องเดินผลิตได้)
         if col_speed and not eng_period[col_speed].dropna().empty:
             availability_factor = float((eng_period[col_speed].dropna() >= STOPPED_SPEED_RPM).mean() * 100.0)
         elif col_gen and not eng_period[col_gen].dropna().empty:
@@ -1276,100 +1271,99 @@ with tab4:
             availability_factor = 0.0
 
         mtbf_hr = (curr_run_hr / total_trips) if total_trips > 0 else curr_run_hr
-        co2_ton = (period_kwh * 0.4999) / 1000.0  # ค่า Grid Emission Factor มาตรฐาน TGO ประเทศไทย
+        co2_ton = (period_kwh * 0.4999) / 1000.0  # เกณฑ์ TGO ประเทศไทย
         cost_saving_baht = period_kwh * electric_rate
 
         # =====================================================================
-        # ส่วนแสดงผลแท็บที่ 4 + ส่งรายการแจ้งเตือนไปปุ่มลอยมุมขวาล่าง
+        # ส่วนแสดงผลแท็บที่ 4 + ส่งแจ้งเตือนไปปุ่มลอยมุมขวาล่าง
         # =====================================================================
-        st.subheader(f"⚡ ระบบวิเคราะห์สมรรถนะทางวิศวกรรมไฟฟ้าและวางแผนซ่อมบำรุง ({eng_mode_label})")
+        st.subheader(f"🔧 สรุปสภาพเครื่องและแผนซ่อมบำรุง ({eng_mode_label})")
 
         pdm_alerts = []
         if is_running and pd.notna(curr_oil_p) and curr_oil_p <= OIL_ALARM_LOW:
-            pdm_alerts.append(("error", f"🔴 **ต้องเปลี่ยน Filter / ตรวจระบบหล่อลื่นด่วน:** ความดันน้ำมันหล่อลื่นตกเหลือ **{curr_oil_p:.2f} barG** (ต่ำกว่าเกณฑ์ Alarm {OIL_ALARM_LOW:.2f} barG)"))
+            pdm_alerts.append(("error", f"🔴 **เช็กระบบน้ำมัน / เปลี่ยนไส้กรองด่วน:** แรงดันน้ำมันตกเหลือ **{curr_oil_p:.2f} barG** (ต่ำกว่าเกณฑ์ {OIL_ALARM_LOW:.2f} barG)"))
             pdm_fab_items.append({
                 "severity": "critical",
                 "tag": "FILTER",
-                "title": "ไส้กรองน้ำมันหล่อลื่น (เปลี่ยนด่วน)",
-                "line2": f"ความดันตกเหลือ {curr_oil_p:.2f} barG",
-                "line3": f"ต่ำกว่าเกณฑ์ Alarm {OIL_ALARM_LOW:.2f} barG",
+                "title": "ไส้กรองน้ำมัน (เปลี่ยนด่วน)",
+                "line2": f"แรงดันตกเหลือ {curr_oil_p:.2f} barG",
+                "line3": f"ต่ำกว่าเกณฑ์ {OIL_ALARM_LOW:.2f} barG",
             })
         elif effective_filter_life <= 20.0:
-            pdm_alerts.append(("error", f"🔴 **ครบกำหนดเปลี่ยน Filter น้ำมันหล่อลื่น:** อายุไส้กรองคงเหลือ **{effective_filter_life:.1f}%** ควรเปลี่ยนภายใน **{est_days_filter:.1f} วัน**"))
+            pdm_alerts.append(("error", f"🔴 **ถึงรอบเปลี่ยนไส้กรองน้ำมัน:** อายุคงเหลือ **{effective_filter_life:.1f}%** ควรเปลี่ยนภายใน **{est_days_filter:.1f} วัน**"))
             pdm_fab_items.append({
                 "severity": "critical",
                 "tag": "FILTER",
-                "title": "ไส้กรองน้ำมันหล่อลื่น (ครบกำหนดเปลี่ยน)",
-                "line2": f"อายุคงเหลือ {effective_filter_life:.1f}%",
+                "title": "ไส้กรองน้ำมัน (ถึงรอบเปลี่ยน)",
+                "line2": f"อายุเหลือ {effective_filter_life:.1f}%",
                 "line3": f"ควรเปลี่ยนภายใน ~{est_days_filter:.1f} วัน",
             })
         elif effective_filter_life <= 35.0:
-            pdm_alerts.append(("warning", f"🟡 **เฝ้าระวัง Filter น้ำมันหล่อลื่น:** อายุคงเหลือ **{effective_filter_life:.1f}%** ควรเตรียมเบิกอะไหล่ (คาดว่าถึงรอบเปลี่ยนในอีก ~**{est_days_filter:.0f} วัน**)"))
+            pdm_alerts.append(("warning", f"🟡 **ใกล้ถึงรอบเปลี่ยนไส้กรองน้ำมัน:** อายุเหลือ **{effective_filter_life:.1f}%** ควรเบิกอะไหล่เตรียมไว้ (อีกประมาณ **{est_days_filter:.0f} วัน**)"))
             pdm_fab_items.append({
                 "severity": "warning",
                 "tag": "FILTER",
-                "title": "ไส้กรองน้ำมันหล่อลื่น (เฝ้าระวัง)",
-                "line2": f"อายุคงเหลือ {effective_filter_life:.1f}%",
-                "line3": f"เตรียมอะไหล่ คาดว่าเปลี่ยนใน ~{est_days_filter:.0f} วัน",
+                "title": "ไส้กรองน้ำมัน (ใกล้ครบกำหนด)",
+                "line2": f"อายุเหลือ {effective_filter_life:.1f}%",
+                "line3": f"เบิกอะไหล่เตรียมไว้ (อีก ~{est_days_filter:.0f} วัน)",
             })
 
         if is_running and pd.notna(curr_ssc):
             if ssc_degradation_pct >= 8.0:
-                pdm_alerts.append(("error", f"🔴 **แนะนำวางแผนซ่อมบำรุงใหญ่ (Overhaul):** อัตราใช้ไอน้ำต่อกำลังผลิต (SSC) สูงกว่ามาตรฐาน **+{ssc_degradation_pct:.1f}%** บ่งชี้คราบตะกรันเกาะใบพัดหรือการสึกหรอของซีล"))
+                pdm_alerts.append(("error", f"🔴 **เครื่องกินไอน้ำสูงกว่าปกติ +{ssc_degradation_pct:.1f}%:** ควรวางแผนหยุดล้างใบพัดหรือเช็กซีล (Overhaul)"))
                 pdm_fab_items.append({
                     "severity": "critical",
                     "tag": "OVERHAUL",
-                    "title": "ประสิทธิภาพกังหันตก (แนะนำซ่อมบำรุงใหญ่)",
-                    "line2": f"SSC สูงกว่ามาตรฐาน +{ssc_degradation_pct:.1f}%",
-                    "line3": f"ค่าจริง {curr_ssc:.4f} (มาตรฐาน {baseline_ssc:.4f})",
+                    "title": "เครื่องกินไอน้ำสูง (ควรซ่อมบำรุง)",
+                    "line2": f"SSC สูงกว่าปกติ +{ssc_degradation_pct:.1f}%",
+                    "line3": f"ตอนนี้ {curr_ssc:.4f} (ปกติ {baseline_ssc:.4f})",
                 })
             elif ssc_degradation_pct >= 5.0:
-                pdm_alerts.append(("warning", f"🟡 **ประสิทธิภาพกังหันเริ่มลดลง:** ค่า SSC สูงกว่ามาตรฐาน **+{ssc_degradation_pct:.1f}%** ควรตรวจสอบวาล์วควบคุมและความดันไอน้ำ"))
+                pdm_alerts.append(("warning", f"🟡 **เริ่มกินไอน้ำมากขึ้น (+{ssc_degradation_pct:.1f}%):** ลองเช็กวาล์วควบคุมกับแรงดันไอน้ำ"))
                 pdm_fab_items.append({
                     "severity": "warning",
                     "tag": "SSC",
-                    "title": "ประสิทธิภาพกังหันเริ่มลดลง",
-                    "line2": f"SSC สูงกว่ามาตรฐาน +{ssc_degradation_pct:.1f}%",
-                    "line3": "ตรวจสอบวาล์วควบคุมและความดันไอน้ำ",
+                    "title": "เครื่องเริ่มกินไอน้ำมากขึ้น",
+                    "line2": f"SSC สูงกว่าปกติ +{ssc_degradation_pct:.1f}%",
+                    "line3": "เช็กวาล์วควบคุมและแรงดันไอน้ำ",
                 })
 
         if max_bearing_val >= bearing_alarm_temp:
-            pdm_alerts.append(("error", f"🔴 **อันตรายความร้อนแบริ่ง:** {max_bearing_name} สูงถึง **{max_bearing_val:.1f} °C** (เกินเกณฑ์ Alarm {bearing_alarm_temp:.0f} °C)"))
-            # กรณีตั้งเกณฑ์ใน Sidebar ต่ำกว่า 75°C จะไม่ซ้ำกับ ALARM เดิม จึงเพิ่มเข้าปุ่มลอยให้ด้วย
+            pdm_alerts.append(("error", f"🔴 **แบริ่งร้อนเกินเกณฑ์:** {max_bearing_name} อยู่ที่ **{max_bearing_val:.1f} °C** (เกณฑ์เตือน {bearing_alarm_temp:.0f} °C)"))
             if max_bearing_val < 75.0:
                 pdm_fab_items.append({
                     "severity": "critical",
-                    "tag": "BEARING PdM",
+                    "tag": "BEARING",
                     "title": f"{max_bearing_name}",
                     "line2": f"{max_bearing_val:.1f} °C",
-                    "line3": f"สูงกว่าเกณฑ์ที่ตั้งไว้ {bearing_alarm_temp:.0f} °C",
+                    "line3": f"เกินเกณฑ์ที่ตั้งไว้ {bearing_alarm_temp:.0f} °C",
                 })
         elif urgent_bearing_pred is not None and urgent_bearing_pred[2] <= 24.0:
             b_nm, b_sl, b_hr = urgent_bearing_pred
-            pdm_alerts.append(("warning", f"🟡 **พยากรณ์ความร้อนแบริ่ง:** {b_nm} ไต่ระดับ **+{b_sl:.2f} °C/ชม.** คาดว่าจะแตะจุด Alarm ({bearing_alarm_temp:.0f} °C) ในอีก **{b_hr:.1f} ชั่วโมง**"))
+            pdm_alerts.append(("warning", f"🟡 **แบริ่งร้อนขึ้นเร็ว:** {b_nm} เพิ่มขึ้น **+{b_sl:.2f} °C/ชม.** อาจแตะ {bearing_alarm_temp:.0f} °C ในอีก **{b_hr:.1f} ชม.**"))
             pdm_fab_items.append({
                 "severity": "warning",
-                "tag": "BEARING PdM",
-                "title": f"{b_nm} (พยากรณ์ความร้อน)",
-                "line2": f"แตะ Alarm {bearing_alarm_temp:.0f} °C ในอีก {b_hr:.1f} ชม.",
-                "line3": f"แนวโน้มสูงขึ้น +{b_sl:.2f} °C/ชม.",
+                "tag": "BEARING",
+                "title": f"{b_nm} (ร้อนขึ้นเร็ว)",
+                "line2": f"อาจแตะ {bearing_alarm_temp:.0f} °C ในอีก {b_hr:.1f} ชม.",
+                "line3": f"เพิ่มขึ้น +{b_sl:.2f} °C/ชม.",
             })
 
         if pdm_alerts:
             for level, msg in pdm_alerts:
                 st.error(msg) if level == "error" else st.warning(msg)
         else:
-            st_txt = "กำลังเดินเครื่องปกติ" if is_running else "สถานะหยุดเดินเครื่อง (Standby)"
-            st.success(f"🟢 **{st_txt} — คะแนนสุขภาพเครื่องกำเนิดไฟฟ้า {machine_health:.1f}%:** ยังไม่พบความจำเป็นต้องเปลี่ยน Filter หรือหยุดเครื่องซ่อมบำรุง")
+            st_txt = "เครื่องเดินปกติ" if is_running else "เครื่องหยุดอยู่ (Standby)"
+            st.success(f"🟢 **{st_txt} (สภาพรวม {machine_health:.1f}%):** ทุกจุดปกติ ยังไม่ต้องเปลี่ยนไส้กรองหรือหยุดซ่อม")
 
-        # การ์ด KPI หลัก 4 ด้าน
+        # การ์ดสรุป 4 ตัวหลัก
         m1, m2, m3, m4 = st.columns(4)
-        m1.metric("🩺 สุขภาพเครื่องจักรรวม", f"{machine_health:.1f} %", "ประเมินจาก Filter + SSC + แบริ่ง", delta_color="off")
-        m2.metric("🛢️ อายุ Filter คงเหลือ", f"{effective_filter_life:.1f} %", f"เปลี่ยนในอีก ~{est_days_filter:.0f} วัน", delta_color="off")
+        m1.metric("🩺 สภาพเครื่องโดยรวม", f"{machine_health:.1f} %", "รวมไส้กรอง + ไอน้ำ + แบริ่ง", delta_color="off")
+        m2.metric("🛢️ อายุไส้กรองน้ำมัน", f"{effective_filter_life:.1f} %", f"เปลี่ยนอีก ~{est_days_filter:.0f} วัน", delta_color="off")
         m3.metric(
-            "🔧 ดัชนีประสิทธิภาพกังหัน",
+            "🔧 ประสิทธิภาพกังหัน",
             f"{turbine_eff_index:.1f} %" if is_running else "Standby",
-            f"SSC {ssc_degradation_pct:+.1f}% จากมาตรฐาน" if (is_running and pd.notna(curr_ssc)) else "เครื่องหยุดเดิน",
+            f"ใช้ไอน้ำ {ssc_degradation_pct:+.1f}% จากปกติ" if (is_running and pd.notna(curr_ssc)) else "เครื่องหยุดเดิน",
             delta_color="inverse" if is_running else "off"
         )
         m4.metric("⚡ Capacity Factor", f"{capacity_factor:.1f} %", f"Load Factor: {load_factor:.1f}%", delta_color="off")
@@ -1377,101 +1371,101 @@ with tab4:
         st.markdown("---")
 
         # ---------------------------------------------------------------------
-        # หมวดที่ 1: วิเคราะห์จังหวะเปลี่ยนไส้กรองน้ำมันหล่อลื่น (Lube Oil Filter)
+        # หมวดที่ 1: ไส้กรองน้ำมันหล่อลื่น
         # ---------------------------------------------------------------------
-        st.subheader("1. 🛢️ การวิเคราะห์อายุและจังหวะเปลี่ยนไส้กรองน้ำมันหล่อลื่น (Lube Oil Filter)")
+        st.subheader("1. 🛢️ ไส้กรองน้ำมันหล่อลื่น (Lube Oil Filter)")
         fc1, fc2 = st.columns(2)
         with fc1:
-            st.markdown("**เกณฑ์ชั่วโมงเดินเครื่องสะสม (Time-Based Maintenance)**")
-            st.write(f"- ชั่วโมงเดินเครื่องสะสมปัจจุบัน: **{curr_run_hr:,.1f} ชั่วโมง**")
-            st.write(f"- ใช้งานมาแล้วตั้งแต่เปลี่ยน Filter ล่าสุด: **{filter_used_hr:,.1f} / {filter_life_spec_hr:,.0f} ชั่วโมง**")
+            st.markdown("**นับตามชั่วโมงเดินเครื่อง**")
+            st.write(f"- ชั่วโมงเดินเครื่องสะสม: **{curr_run_hr:,.1f} ชม.**")
+            st.write(f"- ใช้ไปแล้วตั้งแต่เปลี่ยนล่าสุด: **{filter_used_hr:,.1f} / {filter_life_spec_hr:,.0f} ชม.**")
             st.progress(max(0, min(100, int(round(time_life_pct)))))
-            st.caption(f"เหลือชั่วโมงใช้งานตามเกณฑ์เวลา: **{filter_remain_hr:,.1f} ชั่วโมง** (ประมาณ {filter_remain_hr / 24.0:,.1f} วัน)")
+            st.caption(f"เหลืออีก **{filter_remain_hr:,.1f} ชม.** (ประมาณ {filter_remain_hr / 24.0:,.1f} วัน)")
 
         with fc2:
-            st.markdown("**เกณฑ์ความดันตกคร่อมและอุณหภูมิ (Condition-Based Maintenance)**")
+            st.markdown("**ดูจากแรงดันและอุณหภูมิน้ำมัน**")
             oil_p_str = f"{curr_oil_p:.2f} barG" if pd.notna(curr_oil_p) else "N/A"
             oil_t_str = f"{curr_oil_t:.1f} °C" if pd.notna(curr_oil_t) else "N/A"
-            st.write(f"- ความดันน้ำมันหล่อลื่นปัจจุบัน: **{oil_p_str}** (ค่าปกติ: {baseline_oil_press:.2f} barG | Alarm: {OIL_ALARM_LOW:.2f} barG)")
-            st.write(f"- ความดันลดลงจากค่าปกติ: **{press_drop_pct:.1f}%** | อุณหภูมิน้ำมันขาออก: **{oil_t_str}** (Alarm: {OIL_TEMP_ALARM:.0f} °C)")
+            st.write(f"- แรงดันน้ำมันตอนนี้: **{oil_p_str}** (ปกติ {baseline_oil_press:.2f} | เตือน {OIL_ALARM_LOW:.2f} barG)")
+            st.write(f"- แรงดันตกจากปกติ: **{press_drop_pct:.1f}%** | อุณหภูมิน้ำมันขาออก: **{oil_t_str}** (เตือน {OIL_TEMP_ALARM:.0f} °C)")
             st.progress(max(0, min(100, int(round(condition_life_pct)))))
             if not is_running:
-                st.caption("ℹ️ ขณะนี้เครื่องหยุดเดิน ระบบจึงใช้เกณฑ์ชั่วโมงเดินเครื่องในการประเมินอายุ Filter ชั่วคราว")
+                st.caption("ℹ️ ตอนนี้เครื่องหยุดอยู่ ระบบจึงนับอายุไส้กรองจากชั่วโมงเดินเครื่องไปก่อน")
             else:
-                st.caption("ระบบใช้ค่าต่ำสุดระหว่างเกณฑ์เวลาและเกณฑ์แรงดันตก (Worst-Case Criterion) เพื่อแจ้งเตือนล่วงหน้าก่อนไส้กรองตัน")
+                st.caption("ระบบยึดตัวที่เหลือน้อยกว่า (ชั่วโมง หรือ แรงดัน) เพื่อเตือนก่อนไส้กรองตัน")
 
         if col_oil_p and 'created_at' in eng_period.columns:
-            st.markdown("**แนวโน้มความดันน้ำมันหล่อลื่นย้อนหลัง (บ่งชี้การอุดตันของไส้กรอง)**")
+            st.markdown("**กราฟแรงดันน้ำมันหล่อลื่นย้อนหลัง**")
             oil_series = eng_period.set_index('created_at')[col_oil_p]
             safe_line_or_area_chart(oil_series, color="#0ea5e9", kind="line", y_fmt=",.2f")
 
         st.markdown("---")
 
         # ---------------------------------------------------------------------
-        # หมวดที่ 2: วิเคราะห์ประสิทธิภาพการทำงาน & พยากรณ์การซ่อมบำรุง (Overhaul)
+        # หมวดที่ 2: ประสิทธิภาพกังหันและความร้อนแบริ่ง
         # ---------------------------------------------------------------------
-        st.subheader("2. 🔧 การวิเคราะห์ประสิทธิภาพกังหันไอน้ำและการพยากรณ์การซ่อมบำรุง (Overhaul & Bearing PdM)")
+        st.subheader("2. 🔧 ประสิทธิภาพกังหันและความร้อนแบริ่ง")
         ec1, ec2 = st.columns([1.05, 1.35])
         with ec1:
-            st.markdown("**สมรรถนะการเปลี่ยนพลังงานไอน้ำเป็นไฟฟ้า (Specific Steam Consumption)**")
+            st.markdown("**อัตราการใช้ไอน้ำ (SSC)**")
             ssc_str = f"{curr_ssc:.4f}" if pd.notna(curr_ssc) else "Standby"
             act_str = f"{curr_act:.1f} %" if pd.notna(curr_act) else "N/A"
             in_p_str = f"{curr_in_p:.2f} barG" if pd.notna(curr_in_p) else "N/A"
             exh_p_str = f"{curr_exh_p:.2f} barG" if pd.notna(curr_exh_p) else "N/A"
 
-            st.write(f"- กำลังผลิตไฟฟ้าปัจจุบัน: **{curr_kw:,.1f} kW** | วาล์วควบคุม (Actuator): **{act_str}**")
-            st.write(f"- อัตราใช้ไอน้ำต่อกำลังผลิต (SSC): **{ssc_str}** (มาตรฐาน Baseline: **{baseline_ssc:.4f}**)")
-            st.write(f"- ความดันไอน้ำเข้า / ออก: **{in_p_str}** / **{exh_p_str}**")
+            st.write(f"- กำลังผลิตตอนนี้: **{curr_kw:,.1f} kW** | วาล์วควบคุม (Actuator): **{act_str}**")
+            st.write(f"- อัตราใช้ไอน้ำ (SSC): **{ssc_str}** (ค่าปกติ: **{baseline_ssc:.4f}**)")
+            st.write(f"- แรงดันไอน้ำเข้า / ออก: **{in_p_str}** / **{exh_p_str}**")
             st.info(
-                "📌 **เกณฑ์ตัดสินใจหยุดเครื่องซ่อมบำรุง (Overhaul):**\n"
-                "- **SSC สูงขึ้น 5–8%:** เฝ้าระวัง ตรวจสอบความดันไอน้ำและระบบวาล์ว\n"
-                "- **SSC สูงขึ้น > 8% ต่อเนื่อง** (โดยเฉพาะเมื่อวาล์วเปิดกว้างขึ้นที่โหลดเท่าเดิม): "
-                "บ่งชี้คราบตะกรันเกาะใบพัด (Blade Fouling) หรือซีลสึกหรอ ควรวางแผนหยุดล้างใบพัด"
+                "📌 **เกณฑ์ประเมินการซ่อมบำรุง:**\n"
+                "- **SSC สูงกว่าปกติ 5–8%:** ควรเช็กแรงดันไอน้ำและวาล์วควบคุม\n"
+                "- **SSC สูงเกิน 8% ต่อเนื่อง** (วาล์วเปิดกว้างขึ้นแต่ได้ไฟเท่าเดิม): "
+                "อาจมีคราบเกาะใบพัดหรือซีลรั่ว ควรวางแผนหยุดล้างเครื่อง"
             )
 
         with ec2:
-            st.markdown("**ตารางพยากรณ์ความร้อนแบริ่งทั้ง 5 จุด (Thermal Trend Analysis)**")
+            st.markdown("**อุณหภูมิแบริ่งทั้ง 5 จุด**")
             if bearing_rows:
                 st.dataframe(pd.DataFrame(bearing_rows), use_container_width=True, hide_index=True)
             else:
-                st.info("ไม่พบคอลัมน์อุณหภูมิแบริ่งในฐานข้อมูล")
+                st.info("ไม่พบข้อมูลอุณหภูมิแบริ่งในฐานข้อมูล")
 
         if col_flow and col_gen and 'created_at' in eng_period.columns:
             valid_eff = eng_period[(eng_period[col_gen] > 200) & (eng_period[col_flow] > 0)].copy()
             if not valid_eff.empty:
-                st.markdown("**กราฟแนวโน้มอัตราสิ้นเปลืองไอน้ำจำเพาะ (SSC Trend — ค่ายิ่งต่ำ ยิ่งประหยัดไอน้ำ)**")
+                st.markdown("**กราฟอัตราใช้ไอน้ำ (SSC) ย้อนหลัง** *(ค่ายิ่งต่ำยิ่งประหยัดไอน้ำ)*")
                 valid_eff["SSC"] = valid_eff[col_flow] / valid_eff[col_gen]
                 safe_line_or_area_chart(valid_eff.set_index('created_at')["SSC"], color="#8b5cf6", kind="line", y_fmt=",.3f")
 
         st.markdown("---")
 
         # ---------------------------------------------------------------------
-        # หมวดที่ 3: ดัชนีวิศวกรรมไฟฟ้ากำลัง ความเชื่อถือได้ และเศรษฐศาสตร์พลังงาน
+        # หมวดที่ 3: ดัชนีการผลิตไฟฟ้าและความเสถียร
         # ---------------------------------------------------------------------
-        st.subheader("3. ⚡ ดัชนีสมรรถนะวิศวกรรมไฟฟ้ากำลังและความเชื่อถือได้ (Power Engineering & Reliability)")
+        st.subheader("3. ⚡ ดัชนีการผลิตไฟฟ้าและความเสถียร")
         p1, p2, p3, p4 = st.columns(4)
         p1.metric("Capacity Factor", f"{capacity_factor:.1f} %", f"พิกัด {rated_kw:,.0f} kW", delta_color="off")
         p2.metric("Load Factor", f"{load_factor:.1f} %", f"เฉลี่ย {avg_kw:,.0f} / สูงสุด {peak_kw:,.0f} kW", delta_color="off")
-        p3.metric("Availability Factor", f"{availability_factor:.1f} %", f"Starts: {total_starts} | Trips: {total_trips}", delta_color="off")
-        p4.metric("MTBF (ความเชื่อถือได้)", f"{mtbf_hr:,.1f} ชม.", f"Alarms สะสม: {total_alarms} ครั้ง", delta_color="off")
+        p3.metric("ความพร้อมใช้งาน (Availability)", f"{availability_factor:.1f} %", f"สตาร์ท {total_starts} | ทริป {total_trips} ครั้ง", delta_color="off")
+        p4.metric("MTBF (เฉลี่ยต่อการทริป)", f"{mtbf_hr:,.1f} ชม.", f"แจ้งเตือนสะสม {total_alarms} ครั้ง", delta_color="off")
 
         e1, e2, e3 = st.columns(3)
-        e1.metric("⚡ พลังงานผลิตได้ในช่วงที่เลือก", f"{period_kwh / 1000.0:,.3f} MWh", f"{period_kwh:,.0f} kWh", delta_color="off")
-        e2.metric("💰 มูลค่าประหยัดค่าไฟฟ้า", f"{cost_saving_baht:,.2f} บาท", f"อัตรา {electric_rate:.2f} บาท/หน่วย", delta_color="off")
-        e3.metric("🌱 ลดการปล่อยก๊าซเรือนกระจก", f"{co2_ton:,.2f} tCO₂e", "อ้างอิง TGO 0.4999 kgCO₂/kWh", delta_color="off")
+        e1.metric("⚡ พลังงานที่ผลิตได้", f"{period_kwh / 1000.0:,.3f} MWh", f"{period_kwh:,.0f} kWh", delta_color="off")
+        e2.metric("💰 ประหยัดค่าไฟได้", f"{cost_saving_baht:,.2f} บาท", f"คิดที่ {electric_rate:.2f} บาท/หน่วย", delta_color="off")
+        e3.metric("🌱 ลดการปล่อยคาร์บอน", f"{co2_ton:,.2f} tCO₂e", "อิงเกณฑ์ TGO (0.4999 kgCO₂/kWh)", delta_color="off")
 
-        with st.expander("📐 สมการทางวิศวกรรมที่ใช้คำนวณในระบบนี้"):
-            st.markdown("**1. อัตราการใช้ไอน้ำจำเพาะ (Specific Steam Consumption: SSC)**")
+        with st.expander("📐 สูตรคำนวณที่ใช้ในหน้านี้"):
+            st.markdown("**1. อัตราการใช้ไอน้ำต่อกำลังผลิต (SSC)**")
             st.latex(r"\text{SSC} = \frac{\dot{Q}_{\text{steam}}}{P_{\text{gen}}}, \qquad \%\text{Degradation} = \frac{\text{SSC}_{\text{actual}} - \text{SSC}_{\text{base}}}{\text{SSC}_{\text{base}}} \times 100")
-            st.markdown("**2. การประเมินอายุไส้กรองน้ำมันหล่อลื่น (Hybrid Time & Condition-Based Filter Life)**")
+            st.markdown("**2. อายุไส้กรองน้ำมันหล่อลื่น (นับชั่วโมงเทียบกับแรงดันตก)**")
             st.latex(r"\text{Life}_{\text{time}} = \frac{t_{\text{spec}} - (t_{\text{run}} - t_{\text{last}})}{t_{\text{spec}}} \times 100, \qquad \text{Life}_{\text{cond}} = \frac{P_{\text{oil}} - P_{\text{alarm}}}{P_{\text{base}} - P_{\text{alarm}}} \times 100")
-            st.markdown("**3. ตัวประกอบกำลังการผลิต (Capacity Factor) และตัวประกอบโหลด (Load Factor)**")
+            st.markdown("**3. Capacity Factor และ Load Factor**")
             st.latex(r"\text{CF (\%)} = \frac{E_{\text{gen}}\ (\text{kWh})}{P_{\text{rated}}\ (\text{kW}) \times T\ (\text{hr})} \times 100, \qquad \text{LF (\%)} = \frac{P_{\text{avg}}}{P_{\text{peak}}} \times 100")
-            st.markdown("**4. ค่าเฉลี่ยระยะเวลาก่อนเกิดความเสียหาย (MTBF) และการพยากรณ์ความร้อนแบริ่ง**")
+            st.markdown("**4. MTBF และเวลาที่แบริ่งจะร้อนถึงเกณฑ์เตือน**")
             st.latex(r"\text{MTBF} = \frac{t_{\text{running}}}{N_{\text{trips}}}, \qquad t_{\text{alarm}} = \frac{T_{\text{alarm}} - T_{\text{current}}}{dT/dt}")
 
 # ==========================================
-# กล่องแจ้งเตือนลอย (แสดงทุกแท็บ มุมขวาล่าง รวมแจ้งเตือน PdM ด้วย)
+# กล่องแจ้งเตือนลอย (แสดงทุกแท็บ มุมขวาล่าง รวมแจ้งเตือนซ่อมบำรุงด้วย)
 # ==========================================
 if not df.empty:
     st.markdown(build_alert_panel(df.iloc[-1], pdm_items=pdm_fab_items), unsafe_allow_html=True)
