@@ -275,7 +275,7 @@ if not df.empty:
         if _valid_mask.any():
             _ssc_hist = (_fl[_valid_mask] / _gn[_valid_mask]).replace([np.inf, -np.inf], np.nan).dropna()
             if not _ssc_hist.empty:
-                _auto_ssc_base = max(0.01, round(float(_ssc_hist.quantile(0.25)), 4))
+                _auto_ssc_base = max(0.0001, round(float(_ssc_hist.quantile(0.25)), 4))
 
 # ==========================================
 # 3. ส่วน Sidebar
@@ -349,7 +349,7 @@ with st.sidebar:
         st.markdown("**🔧 เกณฑ์ประสิทธิภาพและแบริ่ง (Overhaul)**")
         baseline_ssc = st.number_input(
             "ค่าอัตราใช้ไอน้ำต่อกำลังไฟฟ้ามาตรฐาน (Baseline SSC)",
-            min_value=0.001,
+            min_value=0.0001,
             value=float(_auto_ssc_base),
             step=0.05,
             format="%.4f",
@@ -531,12 +531,13 @@ def get_breach(val, limits):
     return None
 
 
-def build_alert_panel(row):
-    """สร้างกล่องแจ้งเตือนลอยมุมขวาล่าง แสดงรายการที่ผิดปกติของข้อมูลแถวล่าสุด"""
+def build_alert_panel(row, pdm_items=None):
+    """สร้างกล่องแจ้งเตือนลอยมุมขวาล่าง รวมทั้งเซนเซอร์ (ALARM/TRIP) และแจ้งเตือนซ่อมบำรุง (PdM)"""
     exclude = {'id', 'created_at', 'date_only', 'year_month', 'year_only'}
     trips, alarms, nosig = [], [], []
     speed_val = None
     has_low = False
+    pdm_items = pdm_items or []
 
     for col in row.index:
         if col in exclude:
@@ -559,11 +560,15 @@ def build_alert_panel(row):
             item = (title, val, unit, limit, direction, b_unit)
             (trips if status == "TRIP" else alarms).append(item)
 
+    pdm_crit = [item for item in pdm_items if item.get("severity") == "critical"]
+    pdm_warn = [item for item in pdm_items if item.get("severity") != "critical"]
+    n_pdm = len(pdm_crit) + len(pdm_warn)
+
     # ----- สีและหัวข้อของกล่อง -----
-    n_alert = len(trips) + len(alarms)
-    if trips:
+    n_alert = len(trips) + len(alarms) + n_pdm
+    if trips or pdm_crit:
         color, head = C_TRIP, f"🔔 แจ้งเตือน ({n_alert})"
-    elif alarms:
+    elif alarms or pdm_warn:
         color, head = C_ALARM, f"🔔 แจ้งเตือน ({n_alert})"
     elif nosig:
         color, head = "#64748b", f"🔔 สัญญาณขาด ({len(nosig)})"
@@ -575,9 +580,11 @@ def build_alert_panel(row):
         chips.append(f"TRIP {len(trips)}")
     if alarms:
         chips.append(f"ALARM {len(alarms)}")
+    if n_pdm:
+        chips.append(f"ซ่อมบำรุง {n_pdm}")
     if nosig:
         chips.append(f"ไม่มีสัญญาณ {len(nosig)}")
-    summary = " | ".join(chips) if chips else "ทุกค่าอยู่ในเกณฑ์"
+    summary = " | ".join(chips) if chips else "ทุกค่าอยู่ในเกณฑ์ปกติ"
 
     def row_html(tag, tag_color, title, line2, line3=""):
         th = thai_name(title)
@@ -586,7 +593,7 @@ def build_alert_panel(row):
         return (
             '<div style="display:flex;gap:8px;padding:7px 0;border-top:1px solid #e2e8f0;">'
             f'<span style="background:{tag_color};color:#fff;padding:1px 6px;border-radius:4px;'
-            f'font-size:11px;font-weight:700;height:fit-content;white-space:nowrap;">{tag}</span>'
+            f'font-size:11px;font-weight:700;height:fit-content;white-space:nowrap;">{html.escape(tag)}</span>'
             '<div style="flex:1;min-width:0;">'
             f'<div style="font-weight:600;font-size:12px;color:#0f172a;">{html.escape(title)}</div>'
             f'{th_html}'
@@ -603,11 +610,27 @@ def build_alert_panel(row):
                 html.escape(f"{fmt_num(val)} {unit}".strip()),
                 html.escape(f"{cond} {limit:,} {b_unit}"),
             )
+
+    if pdm_crit or pdm_warn:
+        body += (
+            '<div style="margin-top:6px;padding:4px 0 2px 0;font-size:11px;font-weight:700;'
+            'color:#1e3a8a;border-top:1px dashed #cbd5e1;">⚡ วิเคราะห์วิศวกรรม & ซ่อมบำรุง (PdM)</div>'
+        )
+        for item in pdm_crit + pdm_warn:
+            t_color = C_TRIP if item.get("severity") == "critical" else C_ALARM
+            body += row_html(
+                item.get("tag", "PdM"),
+                t_color,
+                item.get("title", ""),
+                html.escape(item.get("line2", "")),
+                html.escape(item.get("line3", "")),
+            )
+
     for title, unit in nosig:
         body += row_html("NO SIGNAL", "#64748b", title, html.escape(f"อ่านค่าไม่ได้ ({NO_SIGNAL_VALUE:,})"))
 
     if not body:
-        body = '<div style="padding:8px 0;font-size:12px;color:#475569;">ไม่พบค่าที่เกินเกณฑ์ ALARM / TRIP</div>'
+        body = '<div style="padding:8px 0;font-size:12px;color:#475569;">ไม่พบค่าที่เกินเกณฑ์ ALARM / TRIP หรือแจ้งเตือนซ่อมบำรุง</div>'
 
     note = ""
     if has_low and speed_val is not None and speed_val < STOPPED_SPEED_RPM:
@@ -631,7 +654,7 @@ def build_alert_panel(row):
         '#alert-fab{position:fixed;right:20px;bottom:90px;z-index:999;font-family:Inter,Tahoma,sans-serif;}'
         f'#alert-fab details{{background:#fff;border:2px solid {color};border-radius:999px;'
         'box-shadow:0 6px 18px rgba(0,0,0,0.22);overflow:hidden;}'
-        '#alert-fab details[open]{border-radius:12px;width:min(340px,90vw);}'
+        '#alert-fab details[open]{border-radius:12px;width:min(360px,90vw);}'
         f'#alert-fab summary{{cursor:pointer;list-style:none;padding:7px 14px;background:{color};'
         'color:#fff;font-weight:700;font-size:13px;white-space:nowrap;user-select:none;}'
         '#alert-fab summary::-webkit-details-marker{display:none;}'
@@ -640,7 +663,7 @@ def build_alert_panel(row):
         '70%{box-shadow:0 0 0 14px rgba(239,68,68,0);}100%{box-shadow:0 0 0 0 rgba(239,68,68,0);}}'
         '</style>'
     )
-    trip_cls = ' class="trip"' if trips else ''
+    trip_cls = ' class="trip"' if (trips or pdm_crit) else ''
     return (
         css +
         '<div id="alert-fab">'
@@ -729,6 +752,7 @@ def get_filtered_period(frame):
 
 
 HEADER_COLORS = ["#f87171", "#a855f7", "#38bdf8", "#ec4899", "#3b82f6", "#10b981"]
+pdm_fab_items = []  # รายการแจ้งเตือนจากแท็บที่ 4 สำหรับส่งไปแสดงในปุ่มลอยมุมขวาล่างทุกแท็บ
 
 # ==========================================
 # 4. สร้าง 4 แท็บหลัก (ชื่อและขนาดเท่าเดิม)
@@ -1256,30 +1280,80 @@ with tab4:
         cost_saving_baht = period_kwh * electric_rate
 
         # =====================================================================
-        # ส่วนแสดงผลแท็บที่ 4
+        # ส่วนแสดงผลแท็บที่ 4 + ส่งรายการแจ้งเตือนไปปุ่มลอยมุมขวาล่าง
         # =====================================================================
         st.subheader(f"⚡ ระบบวิเคราะห์สมรรถนะทางวิศวกรรมไฟฟ้าและวางแผนซ่อมบำรุง ({eng_mode_label})")
 
-        # แถบคำแนะนำการตัดสินใจซ่อมบำรุงอัตโนมัติ (Decision Banner)
         pdm_alerts = []
         if is_running and pd.notna(curr_oil_p) and curr_oil_p <= OIL_ALARM_LOW:
             pdm_alerts.append(("error", f"🔴 **ต้องเปลี่ยน Filter / ตรวจระบบหล่อลื่นด่วน:** ความดันน้ำมันหล่อลื่นตกเหลือ **{curr_oil_p:.2f} barG** (ต่ำกว่าเกณฑ์ Alarm {OIL_ALARM_LOW:.2f} barG)"))
+            pdm_fab_items.append({
+                "severity": "critical",
+                "tag": "FILTER",
+                "title": "ไส้กรองน้ำมันหล่อลื่น (เปลี่ยนด่วน)",
+                "line2": f"ความดันตกเหลือ {curr_oil_p:.2f} barG",
+                "line3": f"ต่ำกว่าเกณฑ์ Alarm {OIL_ALARM_LOW:.2f} barG",
+            })
         elif effective_filter_life <= 20.0:
             pdm_alerts.append(("error", f"🔴 **ครบกำหนดเปลี่ยน Filter น้ำมันหล่อลื่น:** อายุไส้กรองคงเหลือ **{effective_filter_life:.1f}%** ควรเปลี่ยนภายใน **{est_days_filter:.1f} วัน**"))
+            pdm_fab_items.append({
+                "severity": "critical",
+                "tag": "FILTER",
+                "title": "ไส้กรองน้ำมันหล่อลื่น (ครบกำหนดเปลี่ยน)",
+                "line2": f"อายุคงเหลือ {effective_filter_life:.1f}%",
+                "line3": f"ควรเปลี่ยนภายใน ~{est_days_filter:.1f} วัน",
+            })
         elif effective_filter_life <= 35.0:
             pdm_alerts.append(("warning", f"🟡 **เฝ้าระวัง Filter น้ำมันหล่อลื่น:** อายุคงเหลือ **{effective_filter_life:.1f}%** ควรเตรียมเบิกอะไหล่ (คาดว่าถึงรอบเปลี่ยนในอีก ~**{est_days_filter:.0f} วัน**)"))
+            pdm_fab_items.append({
+                "severity": "warning",
+                "tag": "FILTER",
+                "title": "ไส้กรองน้ำมันหล่อลื่น (เฝ้าระวัง)",
+                "line2": f"อายุคงเหลือ {effective_filter_life:.1f}%",
+                "line3": f"เตรียมอะไหล่ คาดว่าเปลี่ยนใน ~{est_days_filter:.0f} วัน",
+            })
 
         if is_running and pd.notna(curr_ssc):
             if ssc_degradation_pct >= 8.0:
                 pdm_alerts.append(("error", f"🔴 **แนะนำวางแผนซ่อมบำรุงใหญ่ (Overhaul):** อัตราใช้ไอน้ำต่อกำลังผลิต (SSC) สูงกว่ามาตรฐาน **+{ssc_degradation_pct:.1f}%** บ่งชี้คราบตะกรันเกาะใบพัดหรือการสึกหรอของซีล"))
+                pdm_fab_items.append({
+                    "severity": "critical",
+                    "tag": "OVERHAUL",
+                    "title": "ประสิทธิภาพกังหันตก (แนะนำซ่อมบำรุงใหญ่)",
+                    "line2": f"SSC สูงกว่ามาตรฐาน +{ssc_degradation_pct:.1f}%",
+                    "line3": f"ค่าจริง {curr_ssc:.4f} (มาตรฐาน {baseline_ssc:.4f})",
+                })
             elif ssc_degradation_pct >= 5.0:
                 pdm_alerts.append(("warning", f"🟡 **ประสิทธิภาพกังหันเริ่มลดลง:** ค่า SSC สูงกว่ามาตรฐาน **+{ssc_degradation_pct:.1f}%** ควรตรวจสอบวาล์วควบคุมและความดันไอน้ำ"))
+                pdm_fab_items.append({
+                    "severity": "warning",
+                    "tag": "SSC",
+                    "title": "ประสิทธิภาพกังหันเริ่มลดลง",
+                    "line2": f"SSC สูงกว่ามาตรฐาน +{ssc_degradation_pct:.1f}%",
+                    "line3": "ตรวจสอบวาล์วควบคุมและความดันไอน้ำ",
+                })
 
         if max_bearing_val >= bearing_alarm_temp:
             pdm_alerts.append(("error", f"🔴 **อันตรายความร้อนแบริ่ง:** {max_bearing_name} สูงถึง **{max_bearing_val:.1f} °C** (เกินเกณฑ์ Alarm {bearing_alarm_temp:.0f} °C)"))
+            # กรณีตั้งเกณฑ์ใน Sidebar ต่ำกว่า 75°C จะไม่ซ้ำกับ ALARM เดิม จึงเพิ่มเข้าปุ่มลอยให้ด้วย
+            if max_bearing_val < 75.0:
+                pdm_fab_items.append({
+                    "severity": "critical",
+                    "tag": "BEARING PdM",
+                    "title": f"{max_bearing_name}",
+                    "line2": f"{max_bearing_val:.1f} °C",
+                    "line3": f"สูงกว่าเกณฑ์ที่ตั้งไว้ {bearing_alarm_temp:.0f} °C",
+                })
         elif urgent_bearing_pred is not None and urgent_bearing_pred[2] <= 24.0:
             b_nm, b_sl, b_hr = urgent_bearing_pred
             pdm_alerts.append(("warning", f"🟡 **พยากรณ์ความร้อนแบริ่ง:** {b_nm} ไต่ระดับ **+{b_sl:.2f} °C/ชม.** คาดว่าจะแตะจุด Alarm ({bearing_alarm_temp:.0f} °C) ในอีก **{b_hr:.1f} ชั่วโมง**"))
+            pdm_fab_items.append({
+                "severity": "warning",
+                "tag": "BEARING PdM",
+                "title": f"{b_nm} (พยากรณ์ความร้อน)",
+                "line2": f"แตะ Alarm {bearing_alarm_temp:.0f} °C ในอีก {b_hr:.1f} ชม.",
+                "line3": f"แนวโน้มสูงขึ้น +{b_sl:.2f} °C/ชม.",
+            })
 
         if pdm_alerts:
             for level, msg in pdm_alerts:
@@ -1397,10 +1471,10 @@ with tab4:
             st.latex(r"\text{MTBF} = \frac{t_{\text{running}}}{N_{\text{trips}}}, \qquad t_{\text{alarm}} = \frac{T_{\text{alarm}} - T_{\text{current}}}{dT/dt}")
 
 # ==========================================
-# กล่องแจ้งเตือนลอย (แสดงทุกแท็บ มุมขวาล่าง)
+# กล่องแจ้งเตือนลอย (แสดงทุกแท็บ มุมขวาล่าง รวมแจ้งเตือน PdM ด้วย)
 # ==========================================
 if not df.empty:
-    st.markdown(build_alert_panel(df.iloc[-1]), unsafe_allow_html=True)
+    st.markdown(build_alert_panel(df.iloc[-1], pdm_items=pdm_fab_items), unsafe_allow_html=True)
 
 # ==========================================
 # 5. ระบบ Auto-Refresh (ทุก 60 วินาที)
