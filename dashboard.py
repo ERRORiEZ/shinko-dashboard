@@ -1460,7 +1460,7 @@ with tab4:
         e2.metric("💰 มูลค่าประหยัดค่าไฟฟ้า", f"{cost_saving_baht:,.2f} บาท", f"อัตรา {electric_rate:.2f} บาท/หน่วย", delta_color="off")
         e3.metric("🌱 ลดการปล่อยก๊าซเรือนกระจก", f"{co2_ton:,.2f} tCO₂e", "อ้างอิง TGO 0.4999 kgCO₂/kWh", delta_color="off")
 
-        with st.expander("📐 สมการทางวิศวกรรมที่ใช้คำนวณในระบบนี้ (สำหรับอ้างอิงในเล่มรายงาน)"):
+        with st.expander("📐 สมการทางวิศวกรรมที่ใช้คำนวณในระบบนี้"):
             st.markdown("**1. อัตราการใช้ไอน้ำจำเพาะ (Specific Steam Consumption: SSC)**")
             st.latex(r"\text{SSC} = \frac{\dot{Q}_{\text{steam}}}{P_{\text{gen}}}, \qquad \%\text{Degradation} = \frac{\text{SSC}_{\text{actual}} - \text{SSC}_{\text{base}}}{\text{SSC}_{\text{base}}} \times 100")
             st.markdown("**2. การประเมินอายุไส้กรองน้ำมันหล่อลื่น (Hybrid Time & Condition-Based Filter Life)**")
