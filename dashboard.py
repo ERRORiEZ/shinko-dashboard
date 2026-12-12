@@ -93,6 +93,12 @@ st.markdown("""
         font-family: 'Material Symbols Rounded', 'Material Symbols Outlined', 'Material Icons' !important;
     }
 
+    /* ให้แถบแท็บขึ้นบรรทัดใหม่อัตโนมัติเมื่อจอแคบ ไม่ให้แท็บที่ 4 ตกขอบขวา */
+    [data-baseweb="tab-list"] {
+        flex-wrap: wrap;
+        gap: 6px;
+    }
+
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
 
@@ -725,13 +731,13 @@ def get_filtered_period(frame):
 HEADER_COLORS = ["#f87171", "#a855f7", "#38bdf8", "#ec4899", "#3b82f6", "#10b981"]
 
 # ==========================================
-# 4. สร้าง 4 แท็บหลัก (เพิ่มแท็บวิเคราะห์วิศวกรรมไฟฟ้า & บำรุงรักษา)
+# 4. สร้าง 4 แท็บหลัก (ปรับชื่อให้สั้นกระชับไม่ล้นขอบจอ)
 # ==========================================
 tab1, tab2, tab3, tab4 = st.tabs([
-    "🔴 สถานะเครื่องจักรขณะนี้ (Live Status)",
-    "📊 สรุปผลภาพรวม (Summary)",
-    "📂 อัปโหลดไฟล์ Excel (Custom Upload)",
-    "⚡ วิเคราะห์วิศวกรรม & ซ่อมบำรุง (Engineering PdM)"
+    "🔴 Live Status",
+    "📊 สรุปผล",
+    "📂 อัปโหลด Excel",
+    "⚡ วิเคราะห์วิศวกรรม & ซ่อมบำรุง"
 ])
 
 # ---------------- แท็บที่ 1 ----------------
