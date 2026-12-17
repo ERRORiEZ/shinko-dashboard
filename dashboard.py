@@ -4,8 +4,10 @@ import numpy as np
 import time
 import io
 import os
+import gzip
 import html
 import urllib.request
+import urllib.parse
 import json
 from numbers import Number
 
@@ -58,7 +60,10 @@ def is_num(x):
 def to_numeric_smart(series, min_ratio=0.5):
     """แปลงเป็นตัวเลขเฉพาะเมื่อข้อมูลส่วนใหญ่แปลงได้ ไม่งั้นคงเป็นข้อความเดิม
     (แก้ปัญหาการเดาจากชื่อคอลัมน์ เช่น running_time ที่เป็นตัวเลขแต่มีคำว่า time)"""
-    converted = pd.to_numeric(series.astype(str).str.replace(',', '', regex=False), errors='coerce')
+    converted = pd.to_numeric(
+        series.astype(str).str.replace(',', '', regex=False).str.strip(),
+        errors='coerce'
+    )
     non_null = series.notna().sum()
     if non_null == 0:
         return converted
@@ -71,7 +76,7 @@ def to_numeric_smart(series, min_ratio=0.5):
 # 1. ตั้งค่าหน้าเว็บและสไตล์ (CSS)
 # ==========================================
 st.set_page_config(
-    page_title="Turbine Monitoring System",
+    page_title="Turbine Performance Monitoring System",
     page_icon="⚙️",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -113,12 +118,13 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.title("⚙️ ELECTRIC TURBINE")
-st.markdown("ระบบมอนิเตอร์ สรุปผล และวางแผนซ่อมบำรุงกังหันไอน้ำ")
+st.title("⚙️ การพัฒนาระบบติดตามสมรรถนะของเครื่องกำเนิดไฟฟ้ากังหันไอน้ำ")
+st.caption("Development of a Performance Monitoring System for a Steam Turbine Generator")
 st.markdown("---")
 
+
 # ==========================================
-# 2. ตั้งค่าการเชื่อมต่อ Supabase (อ่านจาก secrets ไม่ฝังในโค้ด)
+# 2. ตั้งค่าการเชื่อมต่อ Supabase (อ่านจาก secrets ก่อน)
 # ==========================================
 def get_secret(name):
     try:
@@ -127,72 +133,130 @@ def get_secret(name):
         return os.environ.get(name)
 
 
-# ใช้ค่าจาก secrets/environment ก่อน ถ้าไม่มีให้ใช้ค่าเริ่มต้นด้านล่าง
 SUPABASE_URL = get_secret("SUPABASE_URL") or "https://egjpkwgyrhsmajkumnyc.supabase.co"
 SUPABASE_KEY = get_secret("SUPABASE_KEY") or "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVnanBrd2d5cmhzbWFqa3VtbnljIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI1MjkzOTYsImV4cCI6MjEwODEwNTM5Nn0.klAeK81K7_ZI_1Z5ow8CeIcJLZ26LxoReJzcf-ETPGo"
 
 if not SUPABASE_URL or not SUPABASE_KEY:
     st.error(
-        "❌ ยังไม่ได้ตั้งค่า SUPABASE_URL / SUPABASE_KEY\n\n"
+        "ยังไม่ได้ตั้งค่า SUPABASE_URL / SUPABASE_KEY\n\n"
         "สร้างไฟล์ `.streamlit/secrets.toml` แล้วใส่:\n\n"
         "```toml\nSUPABASE_URL = \"[https://xxxx.supabase.co](https://xxxx.supabase.co)\"\nSUPABASE_KEY = \"your-anon-key\"\n```\n"
-        "หากรันบน Streamlit Cloud ให้ใส่ในเมนู Settings → Secrets"
+        "หากรันบน Streamlit Cloud ให้ใส่ในเมนู Settings → Secrets",
+        icon="🚨"
     )
     st.stop()
 
-MAX_ROWS = 20000   # จำนวนแถวสูงสุดที่ดึง (ใหม่สุดก่อน)
-PAGE_SIZE = 1000   # Supabase จำกัดแถวต่อ request
+MAX_ROWS = 20000    # จำนวนแถวสูงสุดที่เก็บไว้แสดงผล (ใหม่สุดก่อน)
+PAGE_SIZE = 1000    # Supabase จำกัดแถวต่อ request
+CACHE_TTL_SEC = 45  # สั้นกว่ารอบ auto_refresh (60 วิ) เพื่อไม่ให้ดึงติดแคชเก่า
 
 
-def fetch_table(table, max_rows=MAX_ROWS):
-    """ดึงข้อมูลเรียงจากใหม่ไปเก่า พร้อม pagination"""
+def fetch_table(table, max_rows=MAX_ROWS, since_iso=None):
+    """ดึงข้อมูลเรียงจากใหม่ไปเก่า พร้อม pagination, gzip และรองรับดึงเฉพาะแถวใหม่"""
     rows, offset = [], 0
+    extra_filter = ""
+    if since_iso:
+        extra_filter = f"&created_at=gt.{urllib.parse.quote(str(since_iso), safe='')}"
     while offset < max_rows:
-        url = f"{SUPABASE_URL}/rest/v1/{table}?select=*&order=created_at.desc"
+        limit_left = min(PAGE_SIZE, max_rows - offset)
+        url = f"{SUPABASE_URL}/rest/v1/{table}?select=*&order=created_at.desc{extra_filter}"
         req = urllib.request.Request(url, headers={
             "apikey": SUPABASE_KEY,
             "Authorization": f"Bearer {SUPABASE_KEY}",
+            "Accept-Encoding": "gzip",
             "Range-Unit": "items",
-            "Range": f"{offset}-{offset + PAGE_SIZE - 1}",
+            "Range": f"{offset}-{offset + limit_left - 1}",
         })
         with urllib.request.urlopen(req, timeout=20) as response:
-            batch = json.loads(response.read().decode())
+            raw = response.read()
+            if response.headers.get("Content-Encoding", "").lower() == "gzip":
+                raw = gzip.decompress(raw)
+            batch = json.loads(raw.decode("utf-8"))
         rows.extend(batch)
-        if len(batch) < PAGE_SIZE:
+        if len(batch) < limit_left:
             break
-        offset += PAGE_SIZE
+        offset += limit_left
     return rows
 
 
-@st.cache_data(ttl=30)
-def load_data():
+def process_shinko_df(raw_rows):
+    if not raw_rows:
+        return pd.DataFrame()
+    frame = pd.DataFrame(raw_rows)
+    if 'created_at' in frame.columns:
+        frame['created_at'] = pd.to_datetime(frame['created_at'], utc=True, errors='coerce').dt.tz_convert('Asia/Bangkok')
+        frame['date_only'] = frame['created_at'].dt.date
+        frame['year_month'] = frame['created_at'].dt.strftime('%Y-%m')
+        frame['year_only'] = frame['created_at'].dt.strftime('%Y')
+
+    skip_cols = ['id', 'created_at', 'date_only', 'year_month', 'year_only']
+    for col in frame.columns:
+        if col not in skip_cols:
+            frame[col] = to_numeric_smart(frame[col])
+
+    if 'created_at' in frame.columns:
+        frame = frame.sort_values('created_at').reset_index(drop=True)
+    return frame
+
+
+def load_data(force_full=False):
+    """ดึงข้อมูล shinko_data แบบประหยัด Egress: โหลดเต็มครั้งแรก แล้วดึงเพิ่มเฉพาะแถวใหม่"""
+    now_ts = time.time()
+    cached_df = st.session_state.get("shinko_df")
+    last_check = st.session_state.get("shinko_last_check", 0)
+    last_raw_ts = st.session_state.get("shinko_last_raw_ts")
+
+    if (not force_full) and (cached_df is not None) and (not cached_df.empty) and (now_ts - last_check < CACHE_TTL_SEC):
+        return cached_df, None
+
     try:
-        df = pd.DataFrame(fetch_table("shinko_data"))
-        if not df.empty:
-            if 'created_at' in df.columns:
-                df['created_at'] = pd.to_datetime(df['created_at'], utc=True).dt.tz_convert('Asia/Bangkok')
-                df['date_only'] = df['created_at'].dt.date
-                df['year_month'] = df['created_at'].dt.strftime('%Y-%m')
-                df['year_only'] = df['created_at'].dt.strftime('%Y')
+        if force_full or cached_df is None or cached_df.empty or not last_raw_ts:
+            new_rows = fetch_table("shinko_data", max_rows=MAX_ROWS)
+            merged = process_shinko_df(new_rows)
+            if not new_rows:
+                st.session_state["shinko_last_raw_ts"] = None
+        else:
+            new_rows = fetch_table("shinko_data", max_rows=PAGE_SIZE, since_iso=last_raw_ts)
+            if new_rows:
+                new_df = process_shinko_df(new_rows)
+                merged = pd.concat([cached_df, new_df], ignore_index=True)
+                if 'id' in merged.columns and merged['id'].notna().all():
+                    merged = merged.drop_duplicates(subset=['id'], keep='last')
+                elif 'created_at' in merged.columns:
+                    merged = merged.drop_duplicates(subset=['created_at'], keep='last')
+                skip_cols = ['id', 'created_at', 'date_only', 'year_month', 'year_only']
+                for col in merged.columns:
+                    if col not in skip_cols and not pd.api.types.is_numeric_dtype(merged[col]):
+                        merged[col] = to_numeric_smart(merged[col])
+                if 'created_at' in merged.columns:
+                    merged = merged.sort_values('created_at').reset_index(drop=True)
+                if len(merged) > MAX_ROWS:
+                    merged = merged.iloc[-MAX_ROWS:].reset_index(drop=True)
+            else:
+                merged = cached_df
 
-            skip_cols = ['id', 'created_at', 'date_only', 'year_month', 'year_only']
-            for col in df.columns:
-                if col not in skip_cols:
-                    df[col] = to_numeric_smart(df[col])
+        if new_rows:
+            valid_ts_rows = [r for r in new_rows if r.get('created_at')]
+            if valid_ts_rows:
+                latest_row = max(valid_ts_rows, key=lambda r: pd.to_datetime(r['created_at'], utc=True))
+                st.session_state["shinko_last_raw_ts"] = latest_row['created_at']
 
-            if 'created_at' in df.columns:
-                df = df.sort_values('created_at').reset_index(drop=True)
-        return df, None
+        st.session_state["shinko_df"] = merged
+        st.session_state["shinko_last_check"] = now_ts
+        return merged, None
     except Exception as e:
+        st.session_state["shinko_last_check"] = now_ts - max(0, CACHE_TTL_SEC - 15)
+        if cached_df is not None and not cached_df.empty:
+            return cached_df, str(e)
         return pd.DataFrame(), str(e)
 
 
-@st.cache_data(ttl=30)
+@st.cache_data(ttl=60)
 def load_logs_data():
     try:
         df_logs = pd.DataFrame(fetch_table("turbine_logs", max_rows=200))
         if not df_logs.empty and 'created_at' in df_logs.columns:
-            df_logs['created_at'] = pd.to_datetime(df_logs['created_at'], utc=True).dt.tz_convert('Asia/Bangkok')
+            df_logs['created_at'] = pd.to_datetime(df_logs['created_at'], utc=True, errors='coerce').dt.tz_convert('Asia/Bangkok')
             df_logs = df_logs.sort_values('created_at', ascending=False)
         return df_logs, None
     except Exception as e:
@@ -205,7 +269,7 @@ df_logs, logs_error = load_logs_data()
 # ==========================================
 # แจ้งเตือนเมื่อข้อมูลไม่อัปเดต (ส่วนขยาย Chrome ส่งข้อมูลทุก 1 นาที)
 # ==========================================
-STALE_MINUTES = 5  # เตือนเมื่อแถวล่าสุดเก่ากว่ากี่นาที
+STALE_MINUTES = 5         # เตือนเมื่อแถวล่าสุดเก่ากว่ากี่นาที
 NO_SIGNAL_VALUE = -10000  # ค่าที่ระบบ Shinko ส่งมาเมื่ออ่านเซนเซอร์ไม่ได้
 STOPPED_SPEED_RPM = 100   # ต่ำกว่านี้ถือว่าเครื่องน่าจะหยุดอยู่
 
@@ -239,14 +303,16 @@ def safe_num_val(row, col, default=np.nan):
 
 if not df.empty and 'created_at' in df.columns:
     _latest_ts = df['created_at'].max()
-    _age_min = (pd.Timestamp.now(tz='Asia/Bangkok') - _latest_ts).total_seconds() / 60
-    if _age_min > STALE_MINUTES:
-        st.error(
-            f"⚠️ **ขณะนี้ข้อมูลไม่อัปเดต** บันทึกเมื่อวันที่ {to_thai_date_str(_latest_ts)} "
-            f"เวลา {_latest_ts.strftime('%H:%M:%S')} น. (ผ่านมาแล้ว {fmt_age(_age_min)}) "
-        )
+    if pd.notna(_latest_ts):
+        _age_min = (pd.Timestamp.now(tz='Asia/Bangkok') - _latest_ts).total_seconds() / 60
+        if _age_min > STALE_MINUTES:
+            st.error(
+                f"**ขณะนี้ข้อมูลไม่อัปเดต** บันทึกเมื่อวันที่ {to_thai_date_str(_latest_ts)} "
+                f"เวลา {_latest_ts.strftime('%H:%M:%S')} น. (ผ่านมาแล้ว {fmt_age(_age_min)})",
+                icon="⚠️"
+            )
 
-# เตรียมค่าเริ่มต้นอัตโนมัติสำหรับแถบตั้งค่าซ่อมบำรุง (อิงจากข้อมูลจริงในฐานข้อมูล)
+# เตรียมค่าเริ่มต้นอัตโนมัติสำหรับแถบตั้งค่าติดตามสมรรถนะ (อิงจากข้อมูลจริงในฐานข้อมูล)
 _col_run = find_col(df, "running") if not df.empty else None
 _col_oil_p = find_col(df, "lub", "press") if not df.empty else None
 _col_flow = find_col(df, "inlet", "flow") if not df.empty else None
@@ -285,12 +351,14 @@ with st.sidebar:
     auto_refresh = st.toggle("เปิดโหมดดึงข้อมูลอัตโนมัติ (ทุกๆ 60 วินาที)", value=False)
 
     if auto_refresh:
-        st.success("🟢 ระบบกำลังดึงข้อมูลอัตโนมัติ")
+        st.success("ระบบกำลังดึงข้อมูลอัตโนมัติ", icon="✅")
     else:
-        st.info("⚪ ระบบหยุดดึงข้อมูลอัตโนมัติ")
+        st.info("ระบบหยุดดึงข้อมูลอัตโนมัติ", icon="ℹ️")
 
     if st.button("🔄 ดึงข้อมูลทันที (Manual)", use_container_width=True):
         st.cache_data.clear()
+        for _k in ("shinko_df", "shinko_last_check", "shinko_last_raw_ts"):
+            st.session_state.pop(_k, None)
         st.rerun()
 
     st.markdown("---")
@@ -322,7 +390,7 @@ with st.sidebar:
         selected_target = st.selectbox("เลือกปี", years, format_func=to_thai_year_str) if years else None
 
     st.markdown("---")
-    with st.expander("🛠️ ตั้งค่าซ่อมบำรุงและสเปกเครื่อง", expanded=False):
+    with st.expander("🛠️ ตั้งค่าติดตามสมรรถนะและสเปกเครื่อง", expanded=False):
         rated_kw = st.number_input("กำลังผลิตสูงสุดของเครื่อง (kW)", min_value=100.0, value=18000.0, step=500.0)
         run_time_unit = st.selectbox("หน่วยของ RUNNING TIME", ["นาที (min)", "ชั่วโมง (hr)"], index=0)
         _curr_run_hr_est = (_auto_run_min / 60.0) if run_time_unit.startswith("นาที") else _auto_run_min
@@ -335,7 +403,7 @@ with st.sidebar:
             min_value=0.0,
             value=float(default_last_filter_hr),
             step=100.0,
-            help="กรอกตามประวัติเปลี่ยนจริง หรือลองลดเลขนี้เพื่อเทสต์การแจ้งเตือน"
+            help="กรอกตามประวัติเปลี่ยนจริง หรือลองลดเลขนี้เพื่อทดสอบการแจ้งเตือน"
         )
         baseline_oil_press = st.number_input(
             "แรงดันน้ำมันปกติหลังเปลี่ยนไส้กรอง (barG)",
@@ -346,7 +414,7 @@ with st.sidebar:
             help="ดึงค่าปกติจากข้อมูลช่วงเครื่องเดินมาให้แล้ว (เตือนที่ 0.70 / ทริปที่ 0.50 barG)"
         )
 
-        st.markdown("**🔧 ประสิทธิภาพและแบริ่ง**")
+        st.markdown("**🔧 สมรรถนะและแบริ่ง**")
         baseline_ssc = st.number_input(
             "ค่าปกติอัตราใช้ไอน้ำ (Baseline SSC)",
             min_value=0.0001,
@@ -360,6 +428,7 @@ with st.sidebar:
     if has_df:
         st.caption(f"โหลดข้อมูล {len(df):,} แถว (สูงสุด {MAX_ROWS:,} แถวล่าสุด)")
     st.caption("Developed for Senior Project")
+
 
 # ==========================================
 # เกณฑ์ค่า RATED / ALARM / TRIP
@@ -406,7 +475,6 @@ def get_threshold_tags(limits):
     if "rated" in limits:
         v, u = limits["rated"]
         left = tag_l("RATED", f"{v:,} {u}")
-    # แสดง TRIP ก่อน ALARM ถ้าเป็นแบบ High, ALARM ก่อน TRIP ถ้าเป็นแบบ Low
     items = []
     if "trip" in limits and limits["trip"][1] == "H":
         items.append(("TRIP(H)", limits["trip"], C_TRIP))
@@ -438,7 +506,7 @@ def get_unit(col_name):
     if 'watt_hour' in name or 'watthour' in name:
         return wh_unit
     if 'running' in name:
-        return "min"
+        return "hr" if run_time_unit.startswith("ชั่วโมง") else "min"
     if 'time' in name or 'date' in name or 'stamp' in name:
         return ""
     if 'temp' in name:
@@ -456,7 +524,7 @@ def get_unit(col_name):
     return ""
 
 
-# คำแปลภาษาไทย (ศัพท์วิศวกรรม) ของชื่อพารามิเตอร์ ใช้แสดงในไฟล์ Excel
+# คำแปลภาษาไทย (ศัพท์วิศวกรรม) ของชื่อพารามิเตอร์
 THAI_PARAM_NAMES = {
     "GENERATOR OUTPUT": "กำลังไฟฟ้าของเครื่องกำเนิดไฟฟ้า",
     "OPERATING RATE": "อัตราการเดินเครื่อง",
@@ -531,7 +599,7 @@ def get_breach(val, limits):
 
 
 def build_alert_panel(row, pdm_items=None):
-    """สร้างกล่องแจ้งเตือนลอยมุมขวาล่าง รวมทั้งเซนเซอร์ (ALARM/TRIP) และแจ้งเตือนซ่อมบำรุง"""
+    """สร้างกล่องแจ้งเตือนลอยมุมขวาล่าง รวมทั้งเซนเซอร์ (ALARM/TRIP) และแจ้งเตือนด้านสมรรถนะ"""
     exclude = {'id', 'created_at', 'date_only', 'year_month', 'year_only'}
     trips, alarms, nosig = [], [], []
     speed_val = None
@@ -572,7 +640,7 @@ def build_alert_panel(row, pdm_items=None):
     elif nosig:
         color, head = "#64748b", f"🔔 สัญญาณขาด ({len(nosig)})"
     else:
-        color, head = "#10b981", "🔔 ปกติ ✅"
+        color, head = "#10b981", "🔔 ปกติ ✓"
 
     chips = []
     if trips:
@@ -580,7 +648,7 @@ def build_alert_panel(row, pdm_items=None):
     if alarms:
         chips.append(f"ALARM {len(alarms)}")
     if n_pdm:
-        chips.append(f"ซ่อมบำรุง {n_pdm}")
+        chips.append(f"สมรรถนะ {n_pdm}")
     if nosig:
         chips.append(f"ไม่มีสัญญาณ {len(nosig)}")
     summary = " | ".join(chips) if chips else "ทุกค่าปกติ"
@@ -613,12 +681,12 @@ def build_alert_panel(row, pdm_items=None):
     if pdm_crit or pdm_warn:
         body += (
             '<div style="margin-top:6px;padding:4px 0 2px 0;font-size:11px;font-weight:700;'
-            'color:#1e3a8a;border-top:1px dashed #cbd5e1;">🔧 แจ้งเตือนซ่อมบำรุง</div>'
+            'color:#1e3a8a;border-top:1px dashed #cbd5e1;">🔧 แจ้งเตือนด้านสมรรถนะและสภาพเครื่อง</div>'
         )
         for item in pdm_crit + pdm_warn:
             t_color = C_TRIP if item.get("severity") == "critical" else C_ALARM
             body += row_html(
-                item.get("tag", "ซ่อมบำรุง"),
+                item.get("tag", "สมรรถนะ"),
                 t_color,
                 item.get("title", ""),
                 html.escape(item.get("line2", "")),
@@ -629,7 +697,7 @@ def build_alert_panel(row, pdm_items=None):
         body += row_html("NO SIGNAL", "#64748b", title, html.escape(f"อ่านค่าไม่ได้ ({NO_SIGNAL_VALUE:,})"))
 
     if not body:
-        body = '<div style="padding:8px 0;font-size:12px;color:#475569;">ไม่พบค่าผิดปกติหรือรายการต้องซ่อมบำรุง</div>'
+        body = '<div style="padding:8px 0;font-size:12px;color:#475569;">ไม่พบค่าผิดปกติหรือข้อควรเฝ้าระวังด้านสมรรถนะ</div>'
 
     note = ""
     if has_low and speed_val is not None and speed_val < STOPPED_SPEED_RPM:
@@ -641,13 +709,12 @@ def build_alert_panel(row, pdm_items=None):
 
     ts = row.get('created_at', None)
     foot = ""
-    if ts is not None and hasattr(ts, 'strftime'):
+    if ts is not None and pd.notna(ts) and hasattr(ts, 'strftime'):
         age = (pd.Timestamp.now(tz='Asia/Bangkok') - ts).total_seconds() / 60
-        stale = f' <span style="color:#dc2626;font-weight:600;">⚠️ ข้อมูลเก่า {fmt_age(age)}</span>' if age > STALE_MINUTES else ''
+        stale = f' <span style="color:#dc2626;font-weight:600;">⚠ ข้อมูลเก่า {fmt_age(age)}</span>' if age > STALE_MINUTES else ''
         foot = (f'<div style="margin-top:6px;font-size:11px;color:#64748b;">ข้อมูล ณ {to_thai_date_str(ts)} '
                 f'{ts.strftime("%H:%M:%S")} น.{stale}</div>')
 
-    # ปุ่มลอยมุมขวาล่าง: ปิดอยู่เป็นปุ่มเม็ดยา กดแล้วกางเป็นกล่องรายละเอียด กดที่หัวกล่องอีกครั้งเพื่อพับ
     css = (
         '<style>'
         '#alert-fab{position:fixed;right:20px;bottom:90px;z-index:999;font-family:Inter,Tahoma,sans-serif;}'
@@ -740,6 +807,8 @@ def get_filtered_period(frame):
         return frame.copy(), "ภาพรวมทั้งหมด"
     if summary_mode.startswith("Latest"):
         end_t = frame['created_at'].max()
+        if pd.isna(end_t):
+            return frame.copy(), "24 ชั่วโมงล่าสุด"
         return frame[frame['created_at'] >= end_t - pd.Timedelta(hours=24)], "24 ชั่วโมงล่าสุด"
     if summary_mode == "Daily (รายวัน)" and selected_target:
         return frame[frame['date_only'] == selected_target], f"ประจำวันที่ {to_thai_date_str(selected_target)}"
@@ -751,14 +820,14 @@ def get_filtered_period(frame):
 
 
 HEADER_COLORS = ["#f87171", "#a855f7", "#38bdf8", "#ec4899", "#3b82f6", "#10b981"]
-pdm_fab_items = []  # รายการแจ้งเตือนจากแท็บซ่อมบำรุง สำหรับส่งไปแสดงในปุ่มลอยมุมขวาล่างทุกแท็บ
+pdm_fab_items = []  # รายการแจ้งเตือนจากแท็บติดตามสมรรถนะ สำหรับแสดงในปุ่มลอยมุมขวาล่างทุกแท็บ
 
 # ==========================================
 # 4. สร้าง 4 แท็บหลัก
 # ==========================================
 tab1, tab2, tab3, tab4 = st.tabs([
     "🔴 สถานะเครื่องจักรขณะนี้ (Live Status)",
-    "🔧 ประสิทธิภาพและซ่อมบำรุง (Maintenance)",
+    "🔧 ติดตามสมรรถนะและสภาพเครื่อง (Performance)",
     "📊 สรุปผลภาพรวม (Summary)",
     "📂 อัปโหลดไฟล์ Excel (Custom Upload)"
 ])
@@ -766,19 +835,25 @@ tab1, tab2, tab3, tab4 = st.tabs([
 # ---------------- แท็บที่ 1: สถานะเครื่องจักรขณะนี้ ----------------
 with tab1:
     if db_error:
-        st.error(f"❌ เกิดข้อผิดพลาดในการเชื่อมต่อฐานข้อมูล Supabase: {db_error}")
-    elif df.empty:
-        st.warning("⏳ ยังไม่มีข้อมูลในระบบ หรือตารางว่างเปล่า...")
+        st.error(f"เกิดข้อผิดพลาดในการเชื่อมต่อฐานข้อมูล Supabase: {db_error}", icon="🚨")
+    if df.empty:
+        if not db_error:
+            st.warning("ยังไม่มีข้อมูลในระบบ หรือตารางว่างเปล่า...", icon="⏳")
     else:
         latest_data = df.iloc[-1]
-        latest_time = latest_data['created_at'].strftime('%H:%M:%S') if 'created_at' in df.columns else 'N/A'
-        latest_date_thai = to_thai_date_str(latest_data['created_at']) if 'created_at' in df.columns else 'N/A'
+        latest_ts_val = latest_data.get('created_at', None)
+        if 'created_at' in df.columns and pd.notna(latest_ts_val):
+            latest_time = latest_ts_val.strftime('%H:%M:%S')
+            latest_date_thai = to_thai_date_str(latest_ts_val)
+        else:
+            latest_time = 'N/A'
+            latest_date_thai = 'N/A'
 
         st.subheader(f"🔴 มอนิเตอร์ขณะนี้ (ประจำวันที่ {latest_date_thai})")
         if auto_refresh:
-            st.markdown(f"สถานะ: <span class='status-live'>ออนไลน์ 🟢 </span> | อัปเดตข้อมูลล่าสุดเมื่อเวลา: <span class='latest-time'>{latest_time}</span>", unsafe_allow_html=True)
+            st.markdown(f"สถานะ: <span class='status-live'>ออนไลน์ ●</span> | อัปเดตข้อมูลล่าสุดเมื่อเวลา: <span class='latest-time'>{latest_time}</span>", unsafe_allow_html=True)
         else:
-            st.markdown(f"สถานะ: ออฟไลน์ ⚪ | อัปเดตข้อมูลล่าสุดเมื่อเวลา: <span class='latest-time'>{latest_time}</span>", unsafe_allow_html=True)
+            st.markdown(f"สถานะ: ออฟไลน์ ○ | อัปเดตข้อมูลล่าสุดเมื่อเวลา: <span class='latest-time'>{latest_time}</span>", unsafe_allow_html=True)
         st.markdown("<br>", unsafe_allow_html=True)
 
         with st.expander("📖 คำอธิบายสัญลักษณ์"):
@@ -787,7 +862,7 @@ with tab1:
                 "- **ALARM(H) / ALARM(L)** = แจ้งเตือนเมื่อค่าสูงเกิน (H) หรือต่ำกว่า (L) ค่าที่กำหนด\n"
                 "- **TRIP(H) / TRIP(L)** = ทริป คือระบบสั่งหยุดเครื่องอัตโนมัติเมื่อค่าสูงเกิน (H) หรือต่ำกว่า (L) ค่าที่กำหนด\n"
                 "- **barG** = ความดันเกจ (บาร์เกจ), **kW** = กิโลวัตต์, **RPM** = รอบต่อนาที, "
-                "**°C** = องศาเซลเซียส, **m³/h** = ลูกบาศก์เมตรต่อชั่วโมง, **min** = นาที"
+                "**°C** = องศาเซลเซียส, **m³/h** = ลูกบาศก์เมตรต่อชั่วโมง, **min** = นาที, **hr** = ชั่วโมง"
             )
 
         exclude_cols = ['id', 'created_at', 'date_only', 'year_month', 'year_only']
@@ -841,7 +916,7 @@ with tab1:
         st.markdown("<br><hr>", unsafe_allow_html=True)
         st.subheader("📋 บันทึกเหตุการณ์สำคัญ (Event Summary)")
         if logs_error:
-            st.warning(f"ดึงบันทึกเหตุการณ์ไม่สำเร็จ: {logs_error}")
+            st.warning(f"ดึงบันทึกเหตุการณ์ไม่สำเร็จ: {logs_error}", icon="⚠️")
         elif not df_logs.empty:
             latest_log = df_logs.iloc[0]
             log_time = latest_log.get('created_at', 'N/A')
@@ -851,7 +926,7 @@ with tab1:
 
             st.markdown(f"""
             <div style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:12px;box-shadow:0 4px 6px rgba(0,0,0,0.03);overflow:hidden;margin-top:15px;">
-                <div style="background-color:#06b6d4;color:white;padding:12px 20px;font-weight:600;font-size:1.1rem;text-align:center;">⚠️ Event Summary (สรุปเหตุการณ์)</div>
+                <div style="background-color:#06b6d4;color:white;padding:12px 20px;font-weight:600;font-size:1.1rem;text-align:center;">⚠ Event Summary (สรุปเหตุการณ์)</div>
                 <div style="padding:25px;text-align:center;color:#1e293b;">
                     <div style="font-size:1.15rem;font-weight:600;margin-bottom:10px;color:#334155;">{log_time_str}</div>
                     <div style="font-size:1.05rem;margin-bottom:8px;font-weight:500;">{log_msg}</div>
@@ -860,17 +935,18 @@ with tab1:
             </div>
             """, unsafe_allow_html=True)
         else:
-            st.info("ไม่มีบันทึกเหตุการณ์ (Log) ในระบบ")
+            st.info("ไม่มีบันทึกเหตุการณ์ (Log) ในระบบ", icon="ℹ️")
 
-# ---------------- แท็บที่ 2: ประสิทธิภาพและซ่อมบำรุง ----------------
+# ---------------- แท็บที่ 2: ติดตามสมรรถนะและสภาพเครื่อง ----------------
 with tab2:
     if df.empty:
-        st.warning("⏳ ยังไม่มีข้อมูลในระบบ")
+        st.warning("ยังไม่มีข้อมูลในระบบ", icon="⏳")
     else:
         # กรองค่าสัญญาณขาด (-10000) ออกก่อนคำนวณทุกตัวแปร
         eng_all = df.copy()
         for c in eng_all.select_dtypes(include=['number']).columns:
-            eng_all[c] = eng_all[c].replace(NO_SIGNAL_VALUE, np.nan)
+            if c != 'id':
+                eng_all[c] = eng_all[c].replace(NO_SIGNAL_VALUE, np.nan)
 
         eng_period, eng_mode_label = get_filtered_period(eng_all)
         if eng_period.empty:
@@ -915,15 +991,14 @@ with tab2:
         # ---------------------------------------------------------------------
         # 1) คำนวณอายุไส้กรองน้ำมันหล่อลื่น (Lube Oil Filter)
         # ---------------------------------------------------------------------
-        OIL_ALARM_LOW = 0.70  # barG
-        OIL_TRIP_LOW = 0.50   # barG
+        OIL_ALARM_LOW = 0.70   # barG
+        OIL_TRIP_LOW = 0.50    # barG
         OIL_TEMP_ALARM = 50.0  # °C
 
         filter_used_hr = max(0.0, curr_run_hr - last_filter_change_hr)
         filter_remain_hr = max(0.0, filter_life_spec_hr - filter_used_hr)
         time_life_pct = max(0.0, min(100.0, (filter_remain_hr / filter_life_spec_hr) * 100.0))
 
-        # คิดแรงดันตกเฉพาะช่วงที่เครื่องเดินอยู่
         if is_running and pd.notna(curr_oil_p) and baseline_oil_press > OIL_ALARM_LOW:
             usable_span = baseline_oil_press - OIL_ALARM_LOW
             press_drop_bar = max(0.0, baseline_oil_press - curr_oil_p)
@@ -934,7 +1009,6 @@ with tab2:
             press_drop_pct = 0.0
             condition_life_pct = time_life_pct
 
-        # ถ้าอุณหภูมิน้ำมันขาออกเกิน 47°C (ใกล้ 50°C) หักคะแนนอายุไส้กรองเพิ่ม
         oil_temp_penalty = 0.0
         if is_running and pd.notna(curr_oil_t) and curr_oil_t > 47.0:
             oil_temp_penalty = min(25.0, (curr_oil_t - 47.0) * 8.0)
@@ -996,11 +1070,11 @@ with tab2:
 
                 margin = bearing_alarm_temp - bval
                 if bval >= bearing_alarm_temp:
-                    b_status = "🔴 เกินเกณฑ์"
+                    b_status = "✖ เกินเกณฑ์"
                 elif margin <= 5.0 or (hrs_to_alarm is not None and hrs_to_alarm <= 24.0):
-                    b_status = "🟡 ร้อนขึ้น"
+                    b_status = "⚠ ร้อนขึ้น"
                 else:
-                    b_status = "🟢 ปกติ"
+                    b_status = "✓ ปกติ"
 
                 bearing_rows.append({
                     "จุดวัดแบริ่ง": bname_th,
@@ -1024,7 +1098,8 @@ with tab2:
         # ---------------------------------------------------------------------
         period_kwh = 0.0
         if col_wh and col_wh in eng_period.columns and pd.api.types.is_numeric_dtype(eng_period[col_wh]):
-            _diffs = eng_period.sort_values('created_at')[col_wh].diff().clip(lower=0)
+            _wh_series = eng_period.sort_values('created_at')[col_wh].dropna()
+            _diffs = _wh_series.diff().clip(lower=0)
             period_kwh = float(_diffs.sum()) * WH_UNITS[wh_unit]
 
         period_hours = 0.0
@@ -1055,13 +1130,13 @@ with tab2:
         cost_saving_baht = period_kwh * electric_rate
 
         # =====================================================================
-        # ส่วนแสดงผลแท็บซ่อมบำรุง + ส่งแจ้งเตือนไปปุ่มลอยมุมขวาล่าง
+        # ส่วนแสดงผลแท็บติดตามสมรรถนะ + ส่งแจ้งเตือนไปปุ่มลอยมุมขวาล่าง
         # =====================================================================
-        st.subheader(f"🔧 สรุปสภาพเครื่องและแผนซ่อมบำรุง ({eng_mode_label})")
+        st.subheader(f"🔧 สรุปสภาพและติดตามสมรรถนะเครื่อง ({eng_mode_label})")
 
         pdm_alerts = []
         if is_running and pd.notna(curr_oil_p) and curr_oil_p <= OIL_ALARM_LOW:
-            pdm_alerts.append(("error", f"🔴 **เช็กระบบน้ำมัน / เปลี่ยนไส้กรองด่วน:** แรงดันน้ำมันตกเหลือ **{curr_oil_p:.2f} barG** (ต่ำกว่าเกณฑ์ {OIL_ALARM_LOW:.2f} barG)"))
+            pdm_alerts.append(("error", f"**ตรวจเช็กระบบน้ำมัน / เปลี่ยนไส้กรองด่วน:** แรงดันน้ำมันตกเหลือ **{curr_oil_p:.2f} barG** (ต่ำกว่าเกณฑ์ {OIL_ALARM_LOW:.2f} barG)"))
             pdm_fab_items.append({
                 "severity": "critical",
                 "tag": "FILTER",
@@ -1070,7 +1145,7 @@ with tab2:
                 "line3": f"ต่ำกว่าเกณฑ์ {OIL_ALARM_LOW:.2f} barG",
             })
         elif effective_filter_life <= 20.0:
-            pdm_alerts.append(("error", f"🔴 **ถึงรอบเปลี่ยนไส้กรองน้ำมัน:** อายุคงเหลือ **{effective_filter_life:.1f}%** ควรเปลี่ยนภายใน **{est_days_filter:.1f} วัน**"))
+            pdm_alerts.append(("error", f"**ถึงรอบเปลี่ยนไส้กรองน้ำมัน:** อายุคงเหลือ **{effective_filter_life:.1f}%** ควรเปลี่ยนภายใน **{est_days_filter:.1f} วัน**"))
             pdm_fab_items.append({
                 "severity": "critical",
                 "tag": "FILTER",
@@ -1079,27 +1154,27 @@ with tab2:
                 "line3": f"ควรเปลี่ยนภายใน ~{est_days_filter:.1f} วัน",
             })
         elif effective_filter_life <= 35.0:
-            pdm_alerts.append(("warning", f"🟡 **ใกล้ถึงรอบเปลี่ยนไส้กรองน้ำมัน:** อายุเหลือ **{effective_filter_life:.1f}%** ควรเบิกอะไหล่เตรียมไว้ (อีกประมาณ **{est_days_filter:.0f} วัน**)"))
+            pdm_alerts.append(("warning", f"**ใกล้ถึงรอบเปลี่ยนไส้กรองน้ำมัน:** อายุเหลือ **{effective_filter_life:.1f}%** ควรเตรียมอะไหล่ไว้ (อีกประมาณ **{est_days_filter:.0f} วัน**)"))
             pdm_fab_items.append({
                 "severity": "warning",
                 "tag": "FILTER",
                 "title": "ไส้กรองน้ำมัน (ใกล้ครบกำหนด)",
                 "line2": f"อายุเหลือ {effective_filter_life:.1f}%",
-                "line3": f"เบิกอะไหล่เตรียมไว้ (อีก ~{est_days_filter:.0f} วัน)",
+                "line3": f"เตรียมอะไหล่ไว้ (อีก ~{est_days_filter:.0f} วัน)",
             })
 
         if is_running and pd.notna(curr_ssc):
             if ssc_degradation_pct >= 8.0:
-                pdm_alerts.append(("error", f"🔴 **เครื่องกินไอน้ำสูงกว่าปกติ +{ssc_degradation_pct:.1f}%:** ควรวางแผนหยุดล้างใบพัดหรือเช็กซีล (Overhaul)"))
+                pdm_alerts.append(("error", f"**เครื่องกินไอน้ำสูงกว่าปกติ +{ssc_degradation_pct:.1f}%:** ควรวางแผนตรวจสอบใบพัดหรือซีล (Overhaul)"))
                 pdm_fab_items.append({
                     "severity": "critical",
-                    "tag": "OVERHAUL",
-                    "title": "เครื่องกินไอน้ำสูง (ควรซ่อมบำรุง)",
+                    "tag": "SSC HIGH",
+                    "title": "เครื่องกินไอน้ำสูง (ควรตรวจสอบ)",
                     "line2": f"SSC สูงกว่าปกติ +{ssc_degradation_pct:.1f}%",
                     "line3": f"ตอนนี้ {curr_ssc:.4f} (ปกติ {baseline_ssc:.4f})",
                 })
             elif ssc_degradation_pct >= 5.0:
-                pdm_alerts.append(("warning", f"🟡 **เริ่มกินไอน้ำมากขึ้น (+{ssc_degradation_pct:.1f}%):** ลองเช็กวาล์วควบคุมกับแรงดันไอน้ำ"))
+                pdm_alerts.append(("warning", f"**เริ่มกินไอน้ำมากขึ้น (+{ssc_degradation_pct:.1f}%):** ลองเช็กวาล์วควบคุมกับแรงดันไอน้ำ"))
                 pdm_fab_items.append({
                     "severity": "warning",
                     "tag": "SSC",
@@ -1109,7 +1184,7 @@ with tab2:
                 })
 
         if max_bearing_val >= bearing_alarm_temp:
-            pdm_alerts.append(("error", f"🔴 **แบริ่งร้อนเกินเกณฑ์:** {max_bearing_name} อยู่ที่ **{max_bearing_val:.1f} °C** (เกณฑ์เตือน {bearing_alarm_temp:.0f} °C)"))
+            pdm_alerts.append(("error", f"**แบริ่งร้อนเกินเกณฑ์:** {max_bearing_name} อยู่ที่ **{max_bearing_val:.1f} °C** (เกณฑ์เตือน {bearing_alarm_temp:.0f} °C)"))
             if max_bearing_val < 75.0:
                 pdm_fab_items.append({
                     "severity": "critical",
@@ -1120,7 +1195,8 @@ with tab2:
                 })
         elif urgent_bearing_pred is not None and urgent_bearing_pred[2] <= 24.0:
             b_nm, b_sl, b_hr = urgent_bearing_pred
-            pdm_alerts.append(("warning", f"🟡 **แบริ่งร้อนขึ้นเร็ว:** {b_nm} เพิ่มขึ้น **+{b_sl:.2f} °C/ชม.** อาจแตะ {bearing_alarm_temp:.0f} °C ในอีก **{b_hr:.1f} ชม.**"))
+            warmup_note = " (หากเครื่องเพิ่งสตาร์ท อาจเป็นช่วงอุ่นเครื่อง)" if b_sl > 5.0 else ""
+            pdm_alerts.append(("warning", f"**แบริ่งร้อนขึ้นเร็ว:** {b_nm} เพิ่มขึ้น **+{b_sl:.2f} °C/ชม.** อาจแตะ {bearing_alarm_temp:.0f} °C ในอีก **{b_hr:.1f} ชม.**{warmup_note}"))
             pdm_fab_items.append({
                 "severity": "warning",
                 "tag": "BEARING",
@@ -1131,10 +1207,13 @@ with tab2:
 
         if pdm_alerts:
             for level, msg in pdm_alerts:
-                st.error(msg) if level == "error" else st.warning(msg)
+                if level == "error":
+                    st.error(msg, icon="🚨")
+                else:
+                    st.warning(msg, icon="⚠️")
         else:
             st_txt = "เครื่องเดินปกติ" if is_running else "เครื่องหยุดอยู่ (Standby)"
-            st.success(f"🟢 **{st_txt} (สภาพรวม {machine_health:.1f}%):** ทุกจุดปกติ ยังไม่ต้องเปลี่ยนไส้กรองหรือหยุดซ่อม")
+            st.success(f"**{st_txt} (สภาพรวม {machine_health:.1f}%):** ทุกจุดอยู่ในเกณฑ์ปกติ", icon="✅")
 
         # การ์ดสรุป 4 ตัวหลัก
         m1, m2, m3, m4 = st.columns(4)
@@ -1182,9 +1261,9 @@ with tab2:
         st.markdown("---")
 
         # ---------------------------------------------------------------------
-        # หมวดที่ 2: ประสิทธิภาพกังหันและความร้อนแบริ่ง
+        # หมวดที่ 2: สมรรถนะกังหันและความร้อนแบริ่ง
         # ---------------------------------------------------------------------
-        st.subheader("2. 🔧 ประสิทธิภาพกังหันและความร้อนแบริ่ง")
+        st.subheader("2. 🔧 สมรรถนะกังหันและความร้อนแบริ่ง")
         ec1, ec2 = st.columns([1.05, 1.35])
         with ec1:
             st.markdown("**อัตราการใช้ไอน้ำ (SSC)**")
@@ -1197,10 +1276,11 @@ with tab2:
             st.write(f"- อัตราใช้ไอน้ำ (SSC): **{ssc_str}** (ค่าปกติ: **{baseline_ssc:.4f}**)")
             st.write(f"- แรงดันไอน้ำเข้า / ออก: **{in_p_str}** / **{exh_p_str}**")
             st.info(
-                "📌 **เกณฑ์ประเมินการซ่อมบำรุง:**\n"
+                "**เกณฑ์ประเมินสมรรถนะและสภาพเครื่อง:**\n"
                 "- **SSC สูงกว่าปกติ 5–8%:** ควรเช็กแรงดันไอน้ำและวาล์วควบคุม\n"
                 "- **SSC สูงเกิน 8% ต่อเนื่อง** (วาล์วเปิดกว้างขึ้นแต่ได้ไฟเท่าเดิม): "
-                "อาจมีคราบเกาะใบพัดหรือซีลรั่ว ควรวางแผนหยุดล้างเครื่อง"
+                "อาจมีคราบเกาะใบพัดหรือซีลรั่ว ควรวางแผนตรวจสอบเครื่อง",
+                icon="ℹ️"
             )
 
         with ec2:
@@ -1208,7 +1288,7 @@ with tab2:
             if bearing_rows:
                 st.dataframe(pd.DataFrame(bearing_rows), use_container_width=True, hide_index=True)
             else:
-                st.info("ไม่พบข้อมูลอุณหภูมิแบริ่งในฐานข้อมูล")
+                st.info("ไม่พบข้อมูลอุณหภูมิแบริ่งในฐานข้อมูล", icon="ℹ️")
 
         if col_flow and col_gen and 'created_at' in eng_period.columns:
             valid_eff = eng_period[(eng_period[col_gen] > 200) & (eng_period[col_flow] > 0)].copy()
@@ -1247,21 +1327,30 @@ with tab2:
 # ---------------- แท็บที่ 3: สรุปผลภาพรวม ----------------
 with tab3:
     if df.empty:
-        st.warning("⏳ ไม่พบข้อมูลในระบบ...")
+        st.warning("ไม่พบข้อมูลในระบบ...", icon="⏳")
     else:
-        filtered_df, mode_label = get_filtered_period(df)
+        # กรองค่าสัญญาณขาด (-10000) ออกก่อนสรุปสถิติ คำนวณ MWh และวาดกราฟ
+        clean_df = df.copy()
+        for c in clean_df.select_dtypes(include=['number']).columns:
+            if c != 'id':
+                clean_df[c] = clean_df[c].replace(NO_SIGNAL_VALUE, np.nan)
+
+        filtered_df, mode_label = get_filtered_period(clean_df)
 
         if filtered_df.empty:
-            st.warning(f"⏳ ไม่พบข้อมูลในช่วง {mode_label}")
+            st.warning(f"ไม่พบข้อมูลในช่วง {mode_label}", icon="⏳")
         else:
+            sum_col_wh = find_col(filtered_df, "watt", "hour") or find_col(filtered_df, "watthour")
+            sum_col_gen = find_col(filtered_df, "generator", "output")
+
             total_production_mwh = 0.0
-            if 'watt_hour' in filtered_df.columns and pd.api.types.is_numeric_dtype(filtered_df['watt_hour']):
-                # ใช้ผลรวมของส่วนต่างที่เป็นบวก เพื่อไม่ให้ผิดเมื่อมิเตอร์รีเซ็ตเป็น 0
-                diffs = filtered_df.sort_values('created_at')['watt_hour'].diff().clip(lower=0)
-                total_kwh = diffs.sum() * WH_UNITS[wh_unit]
-                total_production_mwh = total_kwh / 1000
-            else:
-                total_kwh = 0.0
+            total_kwh = 0.0
+            if sum_col_wh and pd.api.types.is_numeric_dtype(filtered_df[sum_col_wh]):
+                # ตัด NaN ก่อน diff เพื่อให้ได้ส่วนต่างครบข้ามช่วงที่สัญญาณหาย และ clip>=0 กันมิเตอร์รีเซ็ต
+                wh_valid = filtered_df.sort_values('created_at')[sum_col_wh].dropna()
+                diffs = wh_valid.diff().clip(lower=0)
+                total_kwh = float(diffs.sum()) * WH_UNITS[wh_unit]
+                total_production_mwh = total_kwh / 1000.0
             total_revenue = total_kwh * electric_rate
 
             st.subheader(f"📌 สรุปผลการดำเนินงาน ({mode_label})")
@@ -1272,11 +1361,11 @@ with tab3:
 
             st.markdown("<br>", unsafe_allow_html=True)
             st.subheader("📈 แนวโน้มกำลังการผลิต (Generator Output)")
-            if 'generator_output' in filtered_df.columns:
-                chart_data = filtered_df.set_index('created_at')['generator_output']
+            if sum_col_gen and sum_col_gen in filtered_df.columns:
+                chart_data = filtered_df.set_index('created_at')[sum_col_gen]
                 safe_line_or_area_chart(chart_data, color="#3b82f6", kind="area", y_fmt=",.0f")
             else:
-                st.info("ไม่พบข้อมูล Generator Output สำหรับสร้างกราฟ")
+                st.info("ไม่พบข้อมูล Generator Output สำหรับสร้างกราฟ", icon="ℹ️")
 
             st.markdown("<br>", unsafe_allow_html=True)
             st.subheader("📊 ตารางสรุปค่าสถิติ (Statistics)")
@@ -1318,12 +1407,14 @@ with tab3:
                     cell_font = Font(name='Tahoma', size=11, color='1E293B')
 
                     # ----- หัวรายงาน -----
-                    worksheet.cell(row=1, column=1, value="สรุปผลการดำเนินงาน ELECTRIC TURBINE").font = Font(name='Tahoma', size=14, bold=True, color='1E3A8A')
+                    worksheet.cell(row=1, column=1, value="สรุปผลการติดตามสมรรถนะเครื่องกำเนิดไฟฟ้ากังหันไอน้ำ (ELECTRIC TURBINE)").font = Font(name='Tahoma', size=14, bold=True, color='1E3A8A')
                     worksheet.cell(row=2, column=1, value=f"ช่วงเวลาที่สรุป: {mode_label}").font = cell_font
-                    worksheet.cell(row=3, column=1, value=(
+                    t_range_txt = (
                         f"ข้อมูลตั้งแต่ {to_thai_date_str(t_min)} {t_min.strftime('%H:%M')} น. "
                         f"ถึง {to_thai_date_str(t_max)} {t_max.strftime('%H:%M')} น. ({len(filtered_df):,} รายการ)"
-                    )).font = cell_font
+                        if pd.notna(t_min) and pd.notna(t_max) else f"จำนวนข้อมูล {len(filtered_df):,} รายการ"
+                    )
+                    worksheet.cell(row=3, column=1, value=t_range_txt).font = cell_font
                     worksheet.cell(row=4, column=1, value=(
                         f"พลังงานที่ผลิตได้ {total_production_mwh:,.3f} MWh | "
                         f"รายได้โดยประมาณ {total_revenue:,.2f} บาท (อัตรา {electric_rate:,.2f} บาท/หน่วย)"
@@ -1362,6 +1453,7 @@ with tab3:
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     use_container_width=True
                 )
+
 
 # ---------------- แท็บที่ 4: อัปโหลดไฟล์ Excel ----------------
 def load_uploaded_table(name, data):
@@ -1455,17 +1547,17 @@ with tab4:
             with st.spinner("กำลังอ่านไฟล์..."):
                 up_df = load_uploaded_table(upload_store["name"], upload_store["data"])
             if up_df.empty:
-                st.warning("อ่านไฟล์ได้ แต่ไม่พบข้อมูล")
+                st.warning("อ่านไฟล์ได้ แต่ไม่พบข้อมูล", icon="⚠️")
             else:
-                st.success(f"อ่านไฟล์สำเร็จ: {len(up_df):,} แถว {len(up_df.columns):,} คอลัมน์")
+                st.success(f"อ่านไฟล์สำเร็จ: {len(up_df):,} แถว {len(up_df.columns):,} คอลัมน์", icon="✅")
                 st.dataframe(up_df, use_container_width=True, hide_index=True)
         except Exception as e:
-            st.error(f"เกิดข้อผิดพลาดในการอ่านไฟล์: {e}")
+            st.error(f"เกิดข้อผิดพลาดในการอ่านไฟล์: {e}", icon="🚨")
     else:
-        st.info("💡 ยังไม่ได้อัปโหลดไฟล์ กรุณาอัปโหลดไฟล์ Excel ในช่องด้านบน")
+        st.info("ยังไม่ได้อัปโหลดไฟล์ กรุณาอัปโหลดไฟล์ Excel ในช่องด้านบน", icon="ℹ️")
 
 # ==========================================
-# กล่องแจ้งเตือนลอย (แสดงทุกแท็บ มุมขวาล่าง รวมแจ้งเตือนซ่อมบำรุงด้วย)
+# กล่องแจ้งเตือนลอย (แสดงทุกแท็บ มุมขวาล่าง รวมแจ้งเตือนด้านสมรรถนะด้วย)
 # ==========================================
 if not df.empty:
     st.markdown(build_alert_panel(df.iloc[-1], pdm_items=pdm_fab_items), unsafe_allow_html=True)
@@ -1478,7 +1570,8 @@ if auto_refresh:
         from streamlit_autorefresh import st_autorefresh
         st_autorefresh(interval=60_000, key="turbine_autorefresh")
     except ImportError:
-        st.sidebar.warning("แนะนำ: pip install streamlit-autorefresh เพื่อให้ refresh ไม่ค้างหน้า")
+        st.sidebar.warning("แนะนำ: pip install streamlit-autorefresh เพื่อให้ refresh ไม่ค้างหน้า", icon="⚠️")
         time.sleep(60)
         st.cache_data.clear()
+        st.session_state["shinko_last_check"] = 0
         st.rerun()
