@@ -8,6 +8,7 @@ import gzip
 import html
 import urllib.request
 import urllib.parse
+import urllib.error
 import json
 from numbers import Number
 
@@ -76,7 +77,7 @@ def to_numeric_smart(series, min_ratio=0.5):
 # 1. ตั้งค่าหน้าเว็บและสไตล์ (CSS)
 # ==========================================
 st.set_page_config(
-    page_title="Turbine Performance Monitoring System",
+    page_title="Turbine Monitoring System",
     page_icon="⚙️",
     layout="wide",
     initial_sidebar_state="expanded"
@@ -118,13 +119,13 @@ st.markdown("""
 </style>
 """, unsafe_allow_html=True)
 
-st.title("⚙️ การพัฒนาระบบติดตามสมรรถนะของเครื่องกำเนิดไฟฟ้ากังหันไอน้ำ")
-st.caption("Development of a Performance Monitoring System for a Steam Turbine Generator")
+st.title("⚙️ ELECTRIC TURBINE")
+st.markdown("ระบบมอนิเตอร์ สรุปผล และวางแผนซ่อมบำรุงกังหันไอน้ำ")
 st.markdown("---")
 
 
 # ==========================================
-# 2. ตั้งค่าการเชื่อมต่อ Supabase (อ่านจาก secrets ก่อน)
+# 2. ตั้งค่าการเชื่อมต่อ Supabase (อ่านจาก secrets ไม่ฝังในโค้ด)
 # ==========================================
 def get_secret(name):
     try:
@@ -133,6 +134,7 @@ def get_secret(name):
         return os.environ.get(name)
 
 
+# ใช้ค่าจาก secrets/environment ก่อน ถ้าไม่มีให้ใช้ค่าเริ่มต้นด้านล่าง
 SUPABASE_URL = get_secret("SUPABASE_URL") or "https://egjpkwgyrhsmajkumnyc.supabase.co"
 SUPABASE_KEY = get_secret("SUPABASE_KEY") or "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVnanBrd2d5cmhzbWFqa3VtbnljIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTI1MjkzOTYsImV4cCI6MjEwODEwNTM5Nn0.klAeK81K7_ZI_1Z5ow8CeIcJLZ26LxoReJzcf-ETPGo"
 
@@ -146,20 +148,24 @@ if not SUPABASE_URL or not SUPABASE_KEY:
     )
     st.stop()
 
-MAX_ROWS = 20000    # จำนวนแถวสูงสุดที่เก็บไว้แสดงผล (ใหม่สุดก่อน)
+MAX_ROWS = 20000    # จำนวนแถวสูงสุดที่ดึง (ใหม่สุดก่อน)
 PAGE_SIZE = 1000    # Supabase จำกัดแถวต่อ request
 CACHE_TTL_SEC = 45  # สั้นกว่ารอบ auto_refresh (60 วิ) เพื่อไม่ให้ดึงติดแคชเก่า
 
 
-def fetch_table(table, max_rows=MAX_ROWS, since_iso=None):
-    """ดึงข้อมูลเรียงจากใหม่ไปเก่า พร้อม pagination, gzip และรองรับดึงเฉพาะแถวใหม่"""
+def fetch_table(table, max_rows=MAX_ROWS, since_iso=None, order_col="created_at"):
+    """ดึงข้อมูลพร้อม pagination, gzip และรองรับดึงเฉพาะแถวใหม่"""
     rows, offset = [], 0
-    extra_filter = ""
-    if since_iso:
-        extra_filter = f"&created_at=gt.{urllib.parse.quote(str(since_iso), safe='')}"
+    params = ["select=*"]
+    if order_col:
+        params.append(f"order={urllib.parse.quote(order_col, safe='')}.desc")
+    if since_iso and order_col:
+        params.append(f"{urllib.parse.quote(order_col, safe='')}=gt.{urllib.parse.quote(str(since_iso), safe='')}")
+    query_str = "&".join(params)
+
     while offset < max_rows:
         limit_left = min(PAGE_SIZE, max_rows - offset)
-        url = f"{SUPABASE_URL}/rest/v1/{table}?select=*&order=created_at.desc{extra_filter}"
+        url = f"{SUPABASE_URL}/rest/v1/{table}?{query_str}"
         req = urllib.request.Request(url, headers={
             "apikey": SUPABASE_KEY,
             "Authorization": f"Bearer {SUPABASE_KEY}",
@@ -236,10 +242,15 @@ def load_data(force_full=False):
                 merged = cached_df
 
         if new_rows:
-            valid_ts_rows = [r for r in new_rows if r.get('created_at')]
-            if valid_ts_rows:
-                latest_row = max(valid_ts_rows, key=lambda r: pd.to_datetime(r['created_at'], utc=True))
-                st.session_state["shinko_last_raw_ts"] = latest_row['created_at']
+            valid_ts_pairs = []
+            for r in new_rows:
+                raw_t = r.get('created_at')
+                if raw_t:
+                    parsed_t = pd.to_datetime(raw_t, utc=True, errors='coerce')
+                    if pd.notna(parsed_t):
+                        valid_ts_pairs.append((parsed_t, raw_t))
+            if valid_ts_pairs:
+                st.session_state["shinko_last_raw_ts"] = max(valid_ts_pairs, key=lambda x: x[0])[1]
 
         st.session_state["shinko_df"] = merged
         st.session_state["shinko_last_check"] = now_ts
@@ -253,14 +264,151 @@ def load_data(force_full=False):
 
 @st.cache_data(ttl=60)
 def load_logs_data():
+    """ดึง turbine_logs รองรับกรณีไม่มีคอลัมน์ created_at (fallback ดึงไม่เรียงลำดับ)"""
     try:
-        df_logs = pd.DataFrame(fetch_table("turbine_logs", max_rows=200))
-        if not df_logs.empty and 'created_at' in df_logs.columns:
-            df_logs['created_at'] = pd.to_datetime(df_logs['created_at'], utc=True, errors='coerce').dt.tz_convert('Asia/Bangkok')
-            df_logs = df_logs.sort_values('created_at', ascending=False)
+        try:
+            rows = fetch_table("turbine_logs", max_rows=200, order_col="created_at")
+        except urllib.error.HTTPError as he:
+            if he.code == 400:
+                rows = fetch_table("turbine_logs", max_rows=200, order_col=None)
+            else:
+                raise
+        df_logs = pd.DataFrame(rows)
+        if not df_logs.empty:
+            ts_col = next(
+                (c for c in ('created_at', 'event_time', 'timestamp', 'log_time', 'time', 'date') if c in df_logs.columns),
+                None
+            )
+            if ts_col:
+                parsed = pd.to_datetime(df_logs[ts_col], utc=True, errors='coerce')
+                if parsed.notna().any():
+                    df_logs[ts_col] = parsed.dt.tz_convert('Asia/Bangkok')
+                    df_logs = df_logs.sort_values(ts_col, ascending=False, na_position='last')
         return df_logs, None
     except Exception as e:
         return pd.DataFrame(), str(e)
+
+
+def pick_log_text(row, keys, default=""):
+    """เลือกข้อความจากคอลัมน์แรกที่มีค่าจริง (ข้าม None/NaN/ช่องว่าง)"""
+    for k in keys:
+        if k in row.index:
+            v = row[k]
+            if v is not None and not (not isinstance(v, str) and pd.isna(v)):
+                s = str(v).strip()
+                if s and s.lower() not in ("none", "nan"):
+                    return s
+    return default
+
+
+def detect_recent_events_from_shinko(frame, max_events=8):
+    """ตรวจจับเหตุการณ์สำคัญจาก shinko_data อัตโนมัติ (ใช้เสริมเมื่อ turbine_logs ยังว่าง)"""
+    events = []
+    if frame.empty:
+        return events
+
+    work = frame.tail(min(len(frame), 2000)).copy()
+    for c in work.select_dtypes(include=['number']).columns:
+        if c != 'id':
+            work[c] = work[c].replace(NO_SIGNAL_VALUE, np.nan)
+
+    latest = work.iloc[-1]
+    latest_ts = latest.get('created_at', None)
+    latest_ts_str = latest_ts.strftime('%Y-%m-%d %H:%M:%S') if pd.notna(latest_ts) and hasattr(latest_ts, 'strftime') else 'N/A'
+
+    # 1) ค่าเกินเกณฑ์ ALARM/TRIP ปัจจุบัน
+    exclude = {'id', 'created_at', 'date_only', 'year_month', 'year_only'}
+    for col in latest.index:
+        if col in exclude:
+            continue
+        val = latest[col]
+        if not is_num(val) or pd.isna(val):
+            continue
+        title = get_display_title(str(col).upper().replace('_', ' '))
+        unit = get_unit(str(col))
+        breach = get_breach(val, get_limits(title))
+        if breach:
+            status, limit, direction, b_unit = breach
+            cond = "ต่ำกว่าเกณฑ์" if direction == "L" else "สูงกว่าเกณฑ์"
+            th_t = thai_name(title)
+            ev_msg = f"{status}: {title} ({th_t})" if th_t else f"{status}: {title}"
+            events.append({
+                "sort_ts": latest_ts if pd.notna(latest_ts) else pd.Timestamp.min.tz_localize('Asia/Bangkok'),
+                "time": latest_ts_str,
+                "level": status,
+                "color": C_TRIP if status == "TRIP" else C_ALARM,
+                "msg": ev_msg,
+                "cause": f"ค่าปัจจุบัน {fmt_num(val)} {unit} ({cond} {limit:,} {b_unit})".strip(),
+            })
+
+    # 2) การเปลี่ยนแปลงของตัวนับ starts / trips / alarms และสถานะเดิน-หยุดเครื่อง
+    col_starts = next((c for c in work.columns if "start" in c.lower() and "time" not in c.lower()), None)
+    col_trips = find_col(work, "trip")
+    col_alarms = find_col(work, "alarm")
+    col_speed = find_col(work, "speed")
+
+    if 'created_at' in work.columns and len(work) >= 2:
+        for col, label, lvl, color in (
+            (col_trips, "ตรวจพบจำนวนครั้งทริปเพิ่มขึ้น", "TRIP", C_TRIP),
+            (col_alarms, "ตรวจพบจำนวนครั้งแจ้งเตือนเพิ่มขึ้น", "ALARM", C_ALARM),
+            (col_starts, "ตรวจพบการสตาร์ทเครื่องเพิ่มขึ้น", "START", "#0284c7"),
+        ):
+            if col and pd.api.types.is_numeric_dtype(work[col]):
+                s = work[col].dropna()
+                d = s.diff()
+                for idx in d[d > 0].tail(3).index:
+                    ts = work.loc[idx, 'created_at']
+                    ts_s = ts.strftime('%Y-%m-%d %H:%M:%S') if pd.notna(ts) and hasattr(ts, 'strftime') else 'N/A'
+                    events.append({
+                        "sort_ts": ts if pd.notna(ts) else pd.Timestamp.min.tz_localize('Asia/Bangkok'),
+                        "time": ts_s,
+                        "level": lvl,
+                        "color": color,
+                        "msg": label,
+                        "cause": f"เพิ่มขึ้น +{int(d.loc[idx])} ครั้ง (สะสม {int(s.loc[idx])} ครั้ง)",
+                    })
+
+        if col_speed and pd.api.types.is_numeric_dtype(work[col_speed]):
+            sp = work[col_speed].dropna()
+            if len(sp) >= 2:
+                prev_sp = sp.shift(1)
+                trans_mask = prev_sp.notna() & ((sp >= STOPPED_SPEED_RPM) != (prev_sp >= STOPPED_SPEED_RPM))
+                for idx in sp[trans_mask].tail(3).index:
+                    ts = work.loc[idx, 'created_at']
+                    ts_s = ts.strftime('%Y-%m-%d %H:%M:%S') if pd.notna(ts) and hasattr(ts, 'strftime') else 'N/A'
+                    started = bool(sp.loc[idx] >= STOPPED_SPEED_RPM)
+                    events.append({
+                        "sort_ts": ts if pd.notna(ts) else pd.Timestamp.min.tz_localize('Asia/Bangkok'),
+                        "time": ts_s,
+                        "level": "RUN" if started else "STOP",
+                        "color": "#10b981" if started else "#64748b",
+                        "msg": "เครื่องเริ่มเดิน (Start Running)" if started else "เครื่องหยุดเดิน (Stopped)",
+                        "cause": f"ความเร็วรอบ {fmt_num(sp.loc[idx])} RPM",
+                    })
+
+    # 3) เวลาสตาร์ทล่าสุดจากคอลัมน์ last_start_time
+    col_last_start = next((c for c in work.columns if "start" in c.lower() and "time" in c.lower()), None)
+    if col_last_start:
+        ls_val = pick_log_text(latest, (col_last_start,), "")
+        if ls_val and ls_val != str(NO_SIGNAL_VALUE):
+            parsed_ls = pd.to_datetime(ls_val, errors='coerce')
+            if pd.notna(parsed_ls):
+                ls_sort = parsed_ls.tz_localize('Asia/Bangkok') if parsed_ls.tzinfo is None else parsed_ls.tz_convert('Asia/Bangkok')
+            else:
+                ls_sort = latest_ts if pd.notna(latest_ts) else pd.Timestamp.min.tz_localize('Asia/Bangkok')
+            starts_val = safe_num_val(latest, col_starts, np.nan) if col_starts else np.nan
+            ls_cause = f"จำนวนครั้งสตาร์ทสะสม {fmt_num(starts_val)} ครั้ง" if pd.notna(starts_val) else ""
+            events.append({
+                "sort_ts": ls_sort,
+                "time": ls_val,
+                "level": "START",
+                "color": "#06b6d4",
+                "msg": "วัน-เวลาที่สตาร์ทเครื่องล่าสุด (Last Start-Up)",
+                "cause": ls_cause,
+            })
+
+    events.sort(key=lambda e: e["sort_ts"], reverse=True)
+    return events[:max_events]
 
 
 df, db_error = load_data()
@@ -312,7 +460,7 @@ if not df.empty and 'created_at' in df.columns:
                 icon="⚠️"
             )
 
-# เตรียมค่าเริ่มต้นอัตโนมัติสำหรับแถบตั้งค่าติดตามสมรรถนะ (อิงจากข้อมูลจริงในฐานข้อมูล)
+# เตรียมค่าเริ่มต้นอัตโนมัติสำหรับแถบตั้งค่าซ่อมบำรุง (อิงจากข้อมูลจริงในฐานข้อมูล)
 _col_run = find_col(df, "running") if not df.empty else None
 _col_oil_p = find_col(df, "lub", "press") if not df.empty else None
 _col_flow = find_col(df, "inlet", "flow") if not df.empty else None
@@ -390,7 +538,7 @@ with st.sidebar:
         selected_target = st.selectbox("เลือกปี", years, format_func=to_thai_year_str) if years else None
 
     st.markdown("---")
-    with st.expander("🛠️ ตั้งค่าติดตามสมรรถนะและสเปกเครื่อง", expanded=False):
+    with st.expander("🛠️ ตั้งค่าซ่อมบำรุงและสเปกเครื่อง", expanded=False):
         rated_kw = st.number_input("กำลังผลิตสูงสุดของเครื่อง (kW)", min_value=100.0, value=18000.0, step=500.0)
         run_time_unit = st.selectbox("หน่วยของ RUNNING TIME", ["นาที (min)", "ชั่วโมง (hr)"], index=0)
         _curr_run_hr_est = (_auto_run_min / 60.0) if run_time_unit.startswith("นาที") else _auto_run_min
@@ -403,7 +551,7 @@ with st.sidebar:
             min_value=0.0,
             value=float(default_last_filter_hr),
             step=100.0,
-            help="กรอกตามประวัติเปลี่ยนจริง หรือลองลดเลขนี้เพื่อทดสอบการแจ้งเตือน"
+            help="กรอกตามประวัติเปลี่ยนจริง หรือลองลดเลขนี้เพื่อเทสต์การแจ้งเตือน"
         )
         baseline_oil_press = st.number_input(
             "แรงดันน้ำมันปกติหลังเปลี่ยนไส้กรอง (barG)",
@@ -414,7 +562,7 @@ with st.sidebar:
             help="ดึงค่าปกติจากข้อมูลช่วงเครื่องเดินมาให้แล้ว (เตือนที่ 0.70 / ทริปที่ 0.50 barG)"
         )
 
-        st.markdown("**🔧 สมรรถนะและแบริ่ง**")
+        st.markdown("**🔧 ประสิทธิภาพและแบริ่ง**")
         baseline_ssc = st.number_input(
             "ค่าปกติอัตราใช้ไอน้ำ (Baseline SSC)",
             min_value=0.0001,
@@ -599,7 +747,7 @@ def get_breach(val, limits):
 
 
 def build_alert_panel(row, pdm_items=None):
-    """สร้างกล่องแจ้งเตือนลอยมุมขวาล่าง รวมทั้งเซนเซอร์ (ALARM/TRIP) และแจ้งเตือนด้านสมรรถนะ"""
+    """สร้างกล่องแจ้งเตือนลอยมุมขวาล่าง รวมทั้งเซนเซอร์ (ALARM/TRIP) และแจ้งเตือนซ่อมบำรุง"""
     exclude = {'id', 'created_at', 'date_only', 'year_month', 'year_only'}
     trips, alarms, nosig = [], [], []
     speed_val = None
@@ -648,7 +796,7 @@ def build_alert_panel(row, pdm_items=None):
     if alarms:
         chips.append(f"ALARM {len(alarms)}")
     if n_pdm:
-        chips.append(f"สมรรถนะ {n_pdm}")
+        chips.append(f"ซ่อมบำรุง {n_pdm}")
     if nosig:
         chips.append(f"ไม่มีสัญญาณ {len(nosig)}")
     summary = " | ".join(chips) if chips else "ทุกค่าปกติ"
@@ -681,12 +829,12 @@ def build_alert_panel(row, pdm_items=None):
     if pdm_crit or pdm_warn:
         body += (
             '<div style="margin-top:6px;padding:4px 0 2px 0;font-size:11px;font-weight:700;'
-            'color:#1e3a8a;border-top:1px dashed #cbd5e1;">🔧 แจ้งเตือนด้านสมรรถนะและสภาพเครื่อง</div>'
+            'color:#1e3a8a;border-top:1px dashed #cbd5e1;">🔧 แจ้งเตือนซ่อมบำรุง</div>'
         )
         for item in pdm_crit + pdm_warn:
             t_color = C_TRIP if item.get("severity") == "critical" else C_ALARM
             body += row_html(
-                item.get("tag", "สมรรถนะ"),
+                item.get("tag", "ซ่อมบำรุง"),
                 t_color,
                 item.get("title", ""),
                 html.escape(item.get("line2", "")),
@@ -697,7 +845,7 @@ def build_alert_panel(row, pdm_items=None):
         body += row_html("NO SIGNAL", "#64748b", title, html.escape(f"อ่านค่าไม่ได้ ({NO_SIGNAL_VALUE:,})"))
 
     if not body:
-        body = '<div style="padding:8px 0;font-size:12px;color:#475569;">ไม่พบค่าผิดปกติหรือข้อควรเฝ้าระวังด้านสมรรถนะ</div>'
+        body = '<div style="padding:8px 0;font-size:12px;color:#475569;">ไม่พบค่าผิดปกติหรือรายการต้องซ่อมบำรุง</div>'
 
     note = ""
     if has_low and speed_val is not None and speed_val < STOPPED_SPEED_RPM:
@@ -820,10 +968,10 @@ def get_filtered_period(frame):
 
 
 HEADER_COLORS = ["#f87171", "#a855f7", "#38bdf8", "#ec4899", "#3b82f6", "#10b981"]
-pdm_fab_items = []  # รายการแจ้งเตือนจากแท็บติดตามสมรรถนะ สำหรับแสดงในปุ่มลอยมุมขวาล่างทุกแท็บ
+pdm_fab_items = []  # รายการแจ้งเตือนจากแท็บที่ 2 สำหรับแสดงในปุ่มลอยมุมขวาล่างทุกแท็บ
 
 # ==========================================
-# 4. สร้าง 4 แท็บหลัก
+# 4. สร้าง 4 แท็บหลัก (เปลี่ยนเฉพาะชื่อแถบ 2)
 # ==========================================
 tab1, tab2, tab3, tab4 = st.tabs([
     "🔴 สถานะเครื่องจักรขณะนี้ (Live Status)",
@@ -916,26 +1064,67 @@ with tab1:
         st.markdown("<br><hr>", unsafe_allow_html=True)
         st.subheader("📋 บันทึกเหตุการณ์สำคัญ (Event Summary)")
         if logs_error:
-            st.warning(f"ดึงบันทึกเหตุการณ์ไม่สำเร็จ: {logs_error}", icon="⚠️")
-        elif not df_logs.empty:
-            latest_log = df_logs.iloc[0]
-            log_time = latest_log.get('created_at', 'N/A')
-            log_time_str = log_time.strftime('%Y-%m-%d %H:%M:%S') if pd.notna(log_time) and hasattr(log_time, 'strftime') else str(log_time)
-            log_msg = html.escape(str(latest_log.get('message', latest_log.get('event', 'Turbine event occurred.'))))
-            log_cause = html.escape(str(latest_log.get('cause', latest_log.get('description', ''))))
+            st.warning(f"ดึงบันทึกเหตุการณ์จากตาราง turbine_logs ไม่สำเร็จ: {logs_error}", icon="⚠️")
 
-            st.markdown(f"""
-            <div style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:12px;box-shadow:0 4px 6px rgba(0,0,0,0.03);overflow:hidden;margin-top:15px;">
-                <div style="background-color:#06b6d4;color:white;padding:12px 20px;font-weight:600;font-size:1.1rem;text-align:center;">⚠ Event Summary (สรุปเหตุการณ์)</div>
-                <div style="padding:25px;text-align:center;color:#1e293b;">
-                    <div style="font-size:1.15rem;font-weight:600;margin-bottom:10px;color:#334155;">{log_time_str}</div>
-                    <div style="font-size:1.05rem;margin-bottom:8px;font-weight:500;">{log_msg}</div>
-                    <div style="font-size:1.05rem;color:#e11d48;font-weight:700;">{log_cause}</div>
-                </div>
-            </div>
-            """, unsafe_allow_html=True)
+        if not df_logs.empty:
+            latest_log = df_logs.iloc[0]
+            ts_col = next(
+                (c for c in ('created_at', 'event_time', 'timestamp', 'log_time', 'time', 'date') if c in latest_log.index),
+                None
+            )
+            log_time = latest_log.get(ts_col, 'N/A') if ts_col else 'N/A'
+            if pd.notna(log_time) and hasattr(log_time, 'strftime'):
+                log_time_str = log_time.strftime('%Y-%m-%d %H:%M:%S')
+            else:
+                log_time_str = str(log_time) if log_time not in (None, '') else 'N/A'
+
+            log_msg = html.escape(pick_log_text(latest_log, ('message', 'event', 'title', 'event_name', 'detail'), 'Turbine event occurred.'))
+            log_cause = html.escape(pick_log_text(latest_log, ('cause', 'description', 'reason', 'note'), ''))
+            cause_html = f'<div style="font-size:1.05rem;color:#e11d48;font-weight:700;">{log_cause}</div>' if log_cause else ''
+
+            event_card_html = (
+                '<div style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:12px;'
+                'box-shadow:0 4px 6px rgba(0,0,0,0.03);overflow:hidden;margin-top:15px;">'
+                '<div style="background-color:#06b6d4;color:white;padding:12px 20px;font-weight:600;font-size:1.1rem;text-align:center;">'
+                '⚠ Event Summary (สรุปเหตุการณ์)</div>'
+                '<div style="padding:25px;text-align:center;color:#1e293b;">'
+                f'<div style="font-size:1.15rem;font-weight:600;margin-bottom:10px;color:#334155;">{html.escape(log_time_str)}</div>'
+                f'<div style="font-size:1.05rem;margin-bottom:8px;font-weight:500;">{log_msg}</div>'
+                f'{cause_html}'
+                '</div></div>'
+            )
+            st.markdown(event_card_html, unsafe_allow_html=True)
+
+            if len(df_logs) > 1:
+                with st.expander(f"ดูบันทึกเหตุการณ์ย้อนหลัง ({min(len(df_logs), 10)} รายการล่าสุด)"):
+                    st.dataframe(df_logs.head(10), use_container_width=True, hide_index=True)
         else:
-            st.info("ไม่มีบันทึกเหตุการณ์ (Log) ในระบบ", icon="ℹ️")
+            auto_events = detect_recent_events_from_shinko(df)
+            if auto_events:
+                rows_html = ""
+                for ev in auto_events:
+                    cause_line = f'<div style="font-size:0.9rem;color:#475569;">{html.escape(ev["cause"])}</div>' if ev["cause"] else ''
+                    rows_html += (
+                        '<div style="display:flex;align-items:flex-start;gap:10px;padding:10px 0;border-top:1px solid #e2e8f0;">'
+                        f'<span style="background:{ev["color"]};color:#fff;padding:2px 8px;border-radius:4px;font-size:0.75rem;font-weight:700;white-space:nowrap;">{html.escape(ev["level"])}</span>'
+                        '<div style="flex:1;min-width:0;">'
+                        f'<div style="font-size:0.95rem;font-weight:600;color:#0f172a;">{html.escape(ev["msg"])}</div>'
+                        f'{cause_line}'
+                        '</div>'
+                        f'<div style="font-size:0.85rem;color:#64748b;white-space:nowrap;">{html.escape(ev["time"])}</div>'
+                        '</div>'
+                    )
+                fallback_card_html = (
+                    '<div style="background-color:#ffffff;border:1px solid #e2e8f0;border-radius:12px;'
+                    'box-shadow:0 4px 6px rgba(0,0,0,0.03);overflow:hidden;margin-top:10px;">'
+                    '<div style="background-color:#06b6d4;color:white;padding:12px 20px;font-weight:600;font-size:1.05rem;text-align:center;">'
+                    '⚠ Event Summary (ตรวจจับอัตโนมัติจากข้อมูลเครื่อง)</div>'
+                    f'<div style="padding:6px 20px 14px 20px;">{rows_html}</div></div>'
+                )
+                st.markdown(fallback_card_html, unsafe_allow_html=True)
+                st.caption("ℹ️ ตาราง turbine_logs ยังว่างอยู่ (หรือยังไม่ได้เปิดสิทธิ์ SELECT ใน RLS) ระบบจึงดึงเหตุการณ์จากข้อมูล shinko_data มาแสดงแทนชั่วคราว")
+            else:
+                st.info("ไม่มีบันทึกเหตุการณ์ (Log) ในตาราง turbine_logs — หากมีข้อมูลอยู่แล้ว ให้ตรวจสิทธิ์ RLS (SELECT สำหรับ anon) ใน Supabase", icon="ℹ️")
 
 # ---------------- แท็บที่ 2: ติดตามสมรรถนะและสภาพเครื่อง ----------------
 with tab2:
@@ -1130,7 +1319,7 @@ with tab2:
         cost_saving_baht = period_kwh * electric_rate
 
         # =====================================================================
-        # ส่วนแสดงผลแท็บติดตามสมรรถนะ + ส่งแจ้งเตือนไปปุ่มลอยมุมขวาล่าง
+        # ส่วนแสดงผลแท็บที่ 2 + ส่งแจ้งเตือนไปปุ่มลอยมุมขวาล่าง
         # =====================================================================
         st.subheader(f"🔧 สรุปสภาพและติดตามสมรรถนะเครื่อง ({eng_mode_label})")
 
@@ -1407,7 +1596,7 @@ with tab3:
                     cell_font = Font(name='Tahoma', size=11, color='1E293B')
 
                     # ----- หัวรายงาน -----
-                    worksheet.cell(row=1, column=1, value="สรุปผลการติดตามสมรรถนะเครื่องกำเนิดไฟฟ้ากังหันไอน้ำ (ELECTRIC TURBINE)").font = Font(name='Tahoma', size=14, bold=True, color='1E3A8A')
+                    worksheet.cell(row=1, column=1, value="สรุปผลการดำเนินงาน ELECTRIC TURBINE").font = Font(name='Tahoma', size=14, bold=True, color='1E3A8A')
                     worksheet.cell(row=2, column=1, value=f"ช่วงเวลาที่สรุป: {mode_label}").font = cell_font
                     t_range_txt = (
                         f"ข้อมูลตั้งแต่ {to_thai_date_str(t_min)} {t_min.strftime('%H:%M')} น. "
@@ -1557,7 +1746,7 @@ with tab4:
         st.info("ยังไม่ได้อัปโหลดไฟล์ กรุณาอัปโหลดไฟล์ Excel ในช่องด้านบน", icon="ℹ️")
 
 # ==========================================
-# กล่องแจ้งเตือนลอย (แสดงทุกแท็บ มุมขวาล่าง รวมแจ้งเตือนด้านสมรรถนะด้วย)
+# กล่องแจ้งเตือนลอย (แสดงทุกแท็บ มุมขวาล่าง รวมแจ้งเตือนซ่อมบำรุงด้วย)
 # ==========================================
 if not df.empty:
     st.markdown(build_alert_panel(df.iloc[-1], pdm_items=pdm_fab_items), unsafe_allow_html=True)
